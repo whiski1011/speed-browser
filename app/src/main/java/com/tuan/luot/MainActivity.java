@@ -54,6 +54,8 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -300,19 +302,22 @@ public class MainActivity extends Activity {
     }
 
     void buildUi() {
-        Window w = getWindow();
-        w.setStatusBarColor(cBar);
-        w.setNavigationBarColor(cBar);
-        if (!dark) {
-            int f = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-            if (Build.VERSION.SDK_INT >= 26) f |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            w.getDecorView().setSystemUiVisibility(f);
-        }
-
         root = new FrameLayout(this);
-        root.setBackgroundColor(cBg);
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Android 15+ luôn vẽ tràn màn hình: tự chừa chỗ cho thanh trạng thái, thanh điều hướng và bàn phím
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((v, in) -> {
+                if (inFullscreen) { v.setPadding(0, 0, 0, 0); return WindowInsets.CONSUMED; }
+                android.graphics.Insets sb = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                android.graphics.Insets ime = in.getInsets(WindowInsets.Type.ime());
+                v.setPadding(sb.left, sb.top, sb.right, Math.max(sb.bottom, ime.bottom));
+                return WindowInsets.CONSUMED;
+            });
+        }
+        paintSystemBars(cBar, !dark);
         main = new LinearLayout(this);
         main.setOrientation(LinearLayout.VERTICAL);
+        main.setBackgroundColor(cBg);
         root.addView(main, new FrameLayout.LayoutParams(-1, -1));
 
         // ---- thanh địa chỉ ----
@@ -486,6 +491,25 @@ public class MainActivity extends Activity {
         root.requestFocus();
     }
 
+    /** Tô màu vùng thanh trạng thái / thanh điều hướng và chọn màu biểu tượng hệ thống. */
+    @SuppressWarnings("deprecation")
+    void paintSystemBars(int color, boolean lightIcons) {
+        Window w = getWindow();
+        if (root != null) root.setBackgroundColor(color);
+        w.setStatusBarColor(color);
+        w.setNavigationBarColor(color);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(lightIcons ? mask : 0, mask);
+            }
+        } else {
+            int f = lightIcons ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0;
+            w.getDecorView().setSystemUiVisibility(f);
+        }
+    }
+
     /** Đổi màu thanh công cụ khi ở tab ẩn danh. */
     void applyBarColors() {
         boolean inc = cur != null && cur.incognito;
@@ -498,12 +522,7 @@ public class MainActivity extends Activity {
         urlEdit.setTextColor(txt);
         urlEdit.setHintTextColor(inc ? 0xFFB9B3CC : cHint);
         for (ImageView iv : tintIcons) iv.setColorFilter(txt);
-        getWindow().setStatusBarColor(bar);
-        getWindow().setNavigationBarColor(bar);
-        if (!dark) {
-            int f = inc ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | (Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
-            getWindow().getDecorView().setSystemUiVisibility(f);
-        }
+        paintSystemBars(bar, !dark && !inc);
         GradientDrawable tb = new GradientDrawable();
         tb.setStroke(dp(1.8f), txt);
         tb.setCornerRadius(dp(5));
@@ -1372,10 +1391,7 @@ public class MainActivity extends Activity {
         boolean inc = gridIncognito;
         int screenBg = inc ? 0xFF17132A : (dark ? 0xFF0F1013 : 0xFFE9ECF1);
         tabsView.setBackgroundColor(screenBg);
-        Window win = getWindow();
-        win.setStatusBarColor(screenBg);
-        win.setNavigationBarColor(screenBg);
-        if (!dark) win.getDecorView().setSystemUiVisibility(inc ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | (Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0));
+        paintSystemBars(screenBg, !dark && !inc);
         int btnBg = inc ? 0xFF2E2748 : (dark ? 0xFF2A2C31 : 0xFFFFFFFF);
         int btnFg = inc || dark ? 0xFFF1F1F4 : 0xFF1F2329;
 
@@ -2895,13 +2911,22 @@ public class MainActivity extends Activity {
                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
+                getWindow().getInsetsController().hide(WindowInsets.Type.systemBars());
+                getWindow().getInsetsController().setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+            root.setBackgroundColor(Color.BLACK);
+            root.requestApplyInsets();
         } else {
             topBar.setVisibility(View.VISIBLE);
             bottomBar.setVisibility(View.VISIBLE);
             d.setSystemUiVisibility(0);
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null)
+                getWindow().getInsetsController().show(WindowInsets.Type.systemBars());
             applyBarColors();
+            root.requestApplyInsets();
         }
     }
 
