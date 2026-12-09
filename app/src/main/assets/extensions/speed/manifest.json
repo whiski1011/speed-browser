@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Speed Browser Shield",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "browser_specific_settings": { "gecko": { "id": "speed@tuan.luot" } },
   "permissions": ["webRequest", "webRequestBlocking", "nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons", "storage", "tabs", "<all_urls>"],
   "background": { "scripts": ["background.js"] },

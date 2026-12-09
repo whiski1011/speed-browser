@@ -1820,7 +1820,6 @@ public class MainActivity extends Activity {
                             saveTabs();
                             recreate();
                         }).show());
-        switchRow(list, "Làm tối trang web", "Hiển thị trang web tối khi dùng giao diện tối", "darkWeb", true, v -> applySettingsAll());
         TextView[] engV = new TextView[1];
         engV[0] = clickRow(list, "Công cụ tìm kiếm", ENGINE_NAMES[Math.min(sp.getInt("engine", 0), 3)], () ->
                 new AlertDialog.Builder(this).setTitle("Công cụ tìm kiếm")
@@ -1906,7 +1905,7 @@ public class MainActivity extends Activity {
                 else { listV[0].setText("Lỗi – kiểm tra kết nối mạng"); toast("Không tải được danh sách"); }
             });
         });
-        clickRow(list, "Tiện ích (uBlock Origin, Dark Reader…)", "Cài tiện ích Firefox để chặn mạnh hơn hoặc làm tối mọi trang", this::showAddons);
+        clickRow(list, "Tiện ích (uBlock Origin)", "Cài tiện ích Firefox để chặn quảng cáo mạnh hơn", this::showAddons);
         clickRow(list, "Trang được phép hiện quảng cáo", sp.getStringSet("allow", new HashSet<>()).size() + " trang", this::showAllowList);
         switchRow(list, "Hỏi khi trang mở cửa sổ bật lên", "Cửa sổ tự mở bị chặn, bạn chọn cho phép hay không", "blockPopups", true, null);
         clickRow(list, "Bảo vệ cookie toàn diện", "Mỗi trang có kho cookie riêng, không theo dõi chéo được (luôn bật)", null);
@@ -2026,7 +2025,7 @@ public class MainActivity extends Activity {
                     .loginAutofillEnabled(false)
                     .automaticFontSizeAdjustment(false)
                     .fontSizeFactor(sp.getInt("textZoom", 100) / 100f)
-                    .preferredColorScheme(dark ? GeckoRuntimeSettings.COLOR_SCHEME_DARK : GeckoRuntimeSettings.COLOR_SCHEME_LIGHT)
+                    .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_LIGHT)
                     .globalPrivacyControlEnabled(sp.getBoolean("gpc", true))
                     .allowInsecureConnections(sp.getBoolean("httpsOnly", false) ? GeckoRuntimeSettings.HTTPS_ONLY : GeckoRuntimeSettings.ALLOW_ALL)
                     .contentBlocking(new ContentBlocking.Settings.Builder()
@@ -2064,7 +2063,7 @@ public class MainActivity extends Activity {
 
     void applyRuntimeSettings() {
         GeckoRuntimeSettings s = runtime.getSettings();
-        s.setPreferredColorScheme(dark ? GeckoRuntimeSettings.COLOR_SCHEME_DARK : GeckoRuntimeSettings.COLOR_SCHEME_LIGHT);
+        s.setPreferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_LIGHT); // trang web giữ giao diện gốc, chỉ app đổi sáng/tối
         s.setFontSizeFactor(sp.getInt("textZoom", 100) / 100f);
         s.setAllowInsecureConnections(sp.getBoolean("httpsOnly", false) ? GeckoRuntimeSettings.HTTPS_ONLY : GeckoRuntimeSettings.ALLOW_ALL);
         s.setGlobalPrivacyControl(sp.getBoolean("gpc", true));
@@ -2207,7 +2206,7 @@ public class MainActivity extends Activity {
             o.put("t", "cfg");
             o.put("on", sp.getBoolean("adblock", true));
             o.put("allow", new JSONArray(sp.getStringSet("allow", new HashSet<>())));
-            o.put("dark", dark && sp.getBoolean("darkWeb", true));
+            o.put("dark", false);
             String s = o.toString();
             if (s.equals(lastCfg)) return;
             lastCfg = s;
@@ -2236,14 +2235,12 @@ public class MainActivity extends Activity {
             List<String> items = new ArrayList<>();
             for (WebExtension e : mine) items.add("✓ " + (e.metaData != null ? e.metaData.name : e.id) + "  (chạm để gỡ)");
             items.add("+ Cài uBlock Origin (chặn quảng cáo mạnh)");
-            items.add("+ Cài Dark Reader (làm tối mọi trang)");
             new AlertDialog.Builder(this).setTitle("Tiện ích")
                     .setItems(items.toArray(new String[0]), (d, w) -> {
                         if (w < mine.size()) {
                             WebExtension e = mine.get(w);
                             runtime.getWebExtensionController().uninstall(e).accept(v -> toast("Đã gỡ tiện ích"), err -> toast("Không gỡ được"));
-                        } else if (w == mine.size()) installAddon("ublock-origin", "uBlock Origin");
-                        else installAddon("darkreader", "Dark Reader");
+                        } else installAddon("ublock-origin", "uBlock Origin");
                     }).show();
         }, e -> toast("Không đọc được danh sách tiện ích"));
     }

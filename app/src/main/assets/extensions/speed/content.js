@@ -29,29 +29,6 @@
     }, 400);
   }
 
-  // Làm tối trang chưa có giao diện tối (đảo màu thông minh, giữ nguyên ảnh/video)
-  function luminance(c) {
-    const m = c && c.match(/\d+(\.\d+)?/g);
-    if (!m || m.length < 3) return 1;
-    if (m.length >= 4 && parseFloat(m[3]) === 0) return -1;
-    return (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2]) / 255;
-  }
-  function darken() {
-    const run = () => {
-      const html = document.documentElement, body = document.body;
-      if (!body) return;
-      let l = luminance(getComputedStyle(body).backgroundColor);
-      if (l < 0) l = luminance(getComputedStyle(html).backgroundColor);
-      if (l < 0) l = 1; // trong suốt = nền trắng
-      if (l > 0.6) {
-        addStyle("__speeddark",
-          "html{filter:invert(.92) hue-rotate(180deg)!important;background:#fff!important}" +
-          "img,video,picture,canvas,iframe,svg image,[style*='background-image'],embed,object{filter:invert(1) hue-rotate(180deg)!important}");
-      }
-    };
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run); else run();
-  }
-
   function reader() {
     function e(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
     const r = document.querySelector("article") || document.querySelector("[itemprop=articleBody]") ||
@@ -91,6 +68,5 @@
       addStyle("__speedcss", COSMETIC);
       if (/(^|\.)youtube\.com$/.test(location.hostname)) youtube();
     }
-    if (s.dark) darken();
   }).catch(() => {});
 })();

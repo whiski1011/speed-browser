@@ -2,7 +2,7 @@ plugins { id 'com.android.application' }
 
 // Phiên bản GeckoView (lõi Firefox). Quy trình GitHub Actions tự cập nhật dòng này khi Mozilla ra bản mới.
 def geckoVersion = "162.0.20261204170453"
-def appVersionName = "2.0"
+def appVersionName = "2.1"
 
 def geckoMajor = geckoVersion.tokenize('.')[0] as int
 def buildStamp = geckoVersion.tokenize('.')[2].substring(2, 8) as int   // yyMMdd của bản Gecko
