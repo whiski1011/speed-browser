@@ -314,7 +314,6 @@ public class MainActivity extends Activity {
                 return WindowInsets.CONSUMED;
             });
         }
-        paintSystemBars(cBar, !dark);
         main = new LinearLayout(this);
         main.setOrientation(LinearLayout.VERTICAL);
         main.setBackgroundColor(cBg);
@@ -486,6 +485,7 @@ public class MainActivity extends Activity {
         root.addView(fullHolder, new FrameLayout.LayoutParams(-1, -1));
 
         setContentView(root);
+        paintSystemBars(cBar, !dark);
         root.setFocusable(true);
         root.setFocusableInTouchMode(true);
         root.requestFocus();
@@ -496,10 +496,12 @@ public class MainActivity extends Activity {
     void paintSystemBars(int color, boolean lightIcons) {
         Window w = getWindow();
         if (root != null) root.setBackgroundColor(color);
-        w.setStatusBarColor(color);
-        w.setNavigationBarColor(color);
+        try {
+            w.setStatusBarColor(color);
+            w.setNavigationBarColor(color);
+        } catch (Exception ignored) { }
         if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController c = w.getInsetsController();
+            WindowInsetsController c = w.getDecorView().getWindowInsetsController();
             if (c != null) {
                 int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
                 c.setSystemBarsAppearance(lightIcons ? mask : 0, mask);
@@ -2022,7 +2024,11 @@ public class MainActivity extends Activity {
         webHolder.addView(geckoView, new FrameLayout.LayoutParams(-1, -1));
         initRuntime();
         createChannels();
-        restoreTabs();
+        if (sp.getBoolean("safeModeNext", false)) {
+            // vừa gặp sự cố: mở trang chủ sạch, không khôi phục tab cũ (có thể chính tab đó gây lỗi)
+            sp.edit().putBoolean("safeModeNext", false).putString("tabs", "[]").apply();
+            toast("Đã mở ở chế độ an toàn sau sự cố");
+        } else restoreTabs();
         if (!handleIntent(getIntent()) && tabs.isEmpty()) newTab(null, false, true);
         if (cur == null && !tabs.isEmpty()) switchTo(tabs.get(tabs.size() - 1));
         if (System.currentTimeMillis() - sp.getLong("lastUpdateCheck", 0) > 20 * 3600_000L) ui.postDelayed(() -> checkUpdate(false), 6000);
@@ -2911,9 +2917,9 @@ public class MainActivity extends Activity {
                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-            if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
-                getWindow().getInsetsController().hide(WindowInsets.Type.systemBars());
-                getWindow().getInsetsController().setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (Build.VERSION.SDK_INT >= 30 && getWindow().getDecorView().getWindowInsetsController() != null) {
+                getWindow().getDecorView().getWindowInsetsController().hide(WindowInsets.Type.systemBars());
+                getWindow().getDecorView().getWindowInsetsController().setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             }
             root.setBackgroundColor(Color.BLACK);
             root.requestApplyInsets();
@@ -2923,8 +2929,8 @@ public class MainActivity extends Activity {
             d.setSystemUiVisibility(0);
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-            if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null)
-                getWindow().getInsetsController().show(WindowInsets.Type.systemBars());
+            if (Build.VERSION.SDK_INT >= 30 && getWindow().getDecorView().getWindowInsetsController() != null)
+                getWindow().getDecorView().getWindowInsetsController().show(WindowInsets.Type.systemBars());
             applyBarColors();
             root.requestApplyInsets();
         }
