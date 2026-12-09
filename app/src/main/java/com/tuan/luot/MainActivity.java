@@ -325,12 +325,12 @@ public class MainActivity extends Activity {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setBackgroundColor(cBar);
-        topBar.setPadding(dp(8), dp(6), dp(4), dp(6));
+        topBar.setPadding(dp(8), dp(4), dp(4), dp(4));
 
         urlBox = new LinearLayout(this);
         urlBox.setOrientation(LinearLayout.HORIZONTAL);
         urlBox.setGravity(Gravity.CENTER_VERTICAL);
-        urlBox.setBackground(round(cUrlBg, 20));
+        urlBox.setBackground(round(cUrlBg, 17));
         urlBox.setPadding(dp(6), 0, dp(2), 0);
 
         secIcon = new ImageView(this);
@@ -339,12 +339,12 @@ public class MainActivity extends Activity {
         secIcon.setPadding(dp(6), dp(6), dp(6), dp(6));
         secIcon.setBackground(ripple(true));
         secIcon.setOnClickListener(v -> showSiteInfo());
-        urlBox.addView(secIcon, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        urlBox.addView(secIcon, new LinearLayout.LayoutParams(dp(26), dp(26)));
 
         urlEdit = new EditText(this);
         urlEdit.setBackground(null);
         urlEdit.setSingleLine(true);
-        urlEdit.setTextSize(15);
+        urlEdit.setTextSize(14);
         urlEdit.setTextColor(cText);
         urlEdit.setHintTextColor(cHint);
         urlEdit.setHint("Tìm kiếm hoặc nhập địa chỉ");
@@ -388,8 +388,8 @@ public class MainActivity extends Activity {
             if (cur == null || cur.wv == null) return;
             if (progress.getVisibility() == View.VISIBLE) cur.wv.stopLoading(); else cur.wv.reload();
         });
-        urlBox.addView(refreshBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
-        topBar.addView(urlBox, new LinearLayout.LayoutParams(0, dp(40), 1));
+        urlBox.addView(refreshBtn, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        topBar.addView(urlBox, new LinearLayout.LayoutParams(0, dp(34), 1));
 
         FrameLayout shield = new FrameLayout(this);
         shield.setBackground(ripple(true));
@@ -404,7 +404,7 @@ public class MainActivity extends Activity {
         shieldCount.setGravity(Gravity.CENTER);
         shield.addView(shieldCount, new FrameLayout.LayoutParams(-1, -1));
         shield.setOnClickListener(v -> showShieldDialog());
-        topBar.addView(shield, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        topBar.addView(shield, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
         // ---- thanh tìm trong trang ----
         findBar = new LinearLayout(this);
@@ -419,7 +419,7 @@ public class MainActivity extends Activity {
         findEdit.setTextColor(cText);
         findEdit.setHintTextColor(cHint);
         findEdit.setBackground(round(cUrlBg, 18));
-        findEdit.setPadding(dp(14), dp(8), dp(14), dp(8));
+        findEdit.setPadding(dp(14), dp(2), dp(14), dp(2));
         findEdit.setTextSize(15);
         findEdit.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         findEdit.addTextChangedListener(new TextWatcher() {
@@ -428,7 +428,7 @@ public class MainActivity extends Activity {
             public void afterTextChanged(Editable e) { if (cur != null && cur.wv != null) cur.wv.findAllAsync(e.toString()); }
         });
         findEdit.setOnEditorActionListener((v, id, ev) -> { if (cur != null && cur.wv != null) cur.wv.findNext(true); hideKeyboard(); return true; });
-        findBar.addView(findEdit, new LinearLayout.LayoutParams(0, dp(40), 1));
+        findBar.addView(findEdit, new LinearLayout.LayoutParams(0, dp(34), 1));
         findCount = new TextView(this);
         findCount.setTextColor(cHint);
         findCount.setTextSize(13);
@@ -470,14 +470,14 @@ public class MainActivity extends Activity {
         tabsBtn.setBackground(ripple(true));
         tabCount = new TextView(this);
         tabCount.setGravity(Gravity.CENTER);
-        tabCount.setTextSize(12);
+        tabCount.setTextSize(11);
         tabCount.setTypeface(Typeface.DEFAULT_BOLD);
-        tabsBtn.addView(tabCount, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        tabsBtn.addView(tabCount, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
         tabsBtn.setOnClickListener(v -> showTabs());
         tabsBtn.setOnLongClickListener(v -> { newTab(null, false, true); return true; });
         ImageView menuBtn = iconBtn(R.drawable.ic_menu, v -> showMenu());
         View[] bb = {backBtn, fwdBtn, homeBtn, tabsBtn, menuBtn};
-        for (View v : bb) bottomBar.addView(v, new LinearLayout.LayoutParams(0, dp(50), 1));
+        for (View v : bb) bottomBar.addView(v, new LinearLayout.LayoutParams(0, dp(42), 1));
         applyBarPosition();
 
         fullHolder = new FrameLayout(this);
@@ -518,7 +518,7 @@ public class MainActivity extends Activity {
         topBar.setBackgroundColor(bar);
         bottomBar.setBackgroundColor(bar);
         findBar.setBackgroundColor(bar);
-        urlBox.setBackground(round(inc ? INC_URL : cUrlBg, 20));
+        urlBox.setBackground(round(inc ? INC_URL : cUrlBg, 17));
         urlEdit.setTextColor(txt);
         urlEdit.setHintTextColor(inc ? 0xFFB9B3CC : cHint);
         for (ImageView iv : tintIcons) iv.setColorFilter(txt);
@@ -806,13 +806,13 @@ public class MainActivity extends Activity {
             main.addView(findBar, new LinearLayout.LayoutParams(-1, -2));
             main.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
             main.addView(bottomBar, new LinearLayout.LayoutParams(-1, -2));
-            topBar.setPadding(dp(8), dp(6), dp(4), dp(6));
+            topBar.setPadding(dp(8), dp(4), dp(4), dp(4));
         } else {
             main.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
             main.addView(findBar, new LinearLayout.LayoutParams(-1, -2));
             main.addView(topBar, w);
             main.addView(bottomBar, new LinearLayout.LayoutParams(-1, -2));
-            topBar.setPadding(dp(10), dp(8), dp(6), dp(2));
+            topBar.setPadding(dp(8), dp(5), dp(4), dp(1));
         }
         FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) progress.getLayoutParams();
         plp.gravity = b ? Gravity.BOTTOM : Gravity.TOP;
