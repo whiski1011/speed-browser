@@ -20,7 +20,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Kiểm tra bản GeckoView mới nhất
         id: gecko
@@ -47,11 +47,14 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         if: steps.go.outputs.run == 'true'
         with:
           distribution: temurin
           java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v5
+        if: steps.go.outputs.run == 'true'
 
       - name: Cài Android SDK 37
         if: steps.go.outputs.run == 'true'
@@ -71,7 +74,13 @@ jobs:
         if: steps.go.outputs.run == 'true'
         env:
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: ./gradlew --no-daemon :app:assembleRelease
+        run: |
+          # thử lại tối đa 3 lần nếu máy chủ thư viện tạm thời quá tải
+          for i in 1 2 3; do
+            ./gradlew --no-daemon :app:assembleRelease && exit 0
+            echo "Build lỗi lần $i, thử lại sau 30 giây…"; sleep 30
+          done
+          exit 1
 
       - name: Lưu phiên bản GeckoView mới vào repo
         if: steps.go.outputs.run == 'true' && steps.gecko.outputs.updated == 'true'

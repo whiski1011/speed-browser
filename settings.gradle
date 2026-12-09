@@ -1,7 +1,24 @@
-pluginManagement { repositories { google(); maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }; mavenCentral(); gradlePluginPortal() } }
+pluginManagement {
+    repositories {
+        google()
+        maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }; mavenCentral(); maven { url "https://maven.mozilla.org/maven2/" } }
+    repositories {
+        // Thư viện của Mozilla (GeckoView) chỉ lấy từ máy chủ Mozilla
+        exclusiveContent {
+            forRepository { maven { url "https://maven.mozilla.org/maven2/" } }
+            filter { includeGroupByRegex "org\\.mozilla.*" }
+        }
+        google()
+        // Bản sao Maven Central do Google lưu trữ (tránh lỗi 429 của Maven Central)
+        maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+        mavenCentral()
+    }
 }
 rootProject.name = "SpeedBrowser"
 include ':app'
