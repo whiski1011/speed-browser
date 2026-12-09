@@ -1,0 +1,50 @@
+plugins { id 'com.android.application' }
+
+// Phiên bản GeckoView (lõi Firefox). Quy trình GitHub Actions tự cập nhật dòng này khi Mozilla ra bản mới.
+def geckoVersion = "162.0.20261204170453"
+def appVersionName = "2.0"
+
+def geckoMajor = geckoVersion.tokenize('.')[0] as int
+def buildStamp = geckoVersion.tokenize('.')[2].substring(2, 8) as int   // yyMMdd của bản Gecko
+
+android {
+    namespace 'com.tuan.luot'
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+    defaultConfig {
+        applicationId "com.tuan.luot"
+        minSdk 26
+        targetSdk 36
+        // versionCode tăng theo bản Gecko để bản tự build luôn cài đè được
+        versionCode 2000000 + geckoMajor * 1000 + (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInteger() % 1000
+        versionName "${appVersionName} (Gecko ${geckoMajor})"
+        buildConfigField "String", "GECKO_VERSION", "\"${geckoVersion}\""
+        buildConfigField "String", "UPDATE_REPO", "\"whiski1011/speed-browser\""
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            def ks = System.getenv("SIGNING_KEYSTORE") ?: "${rootDir}/signing/release.jks"
+            storeFile file(ks)
+            storePassword System.getenv("SIGNING_PASSWORD")
+            keyAlias System.getenv("SIGNING_KEY_ALIAS") ?: "luot"
+            keyPassword System.getenv("SIGNING_PASSWORD")
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    packaging { jniLibs { useLegacyPackaging true } }
+}
+
+dependencies {
+    implementation "org.mozilla.geckoview:geckoview-arm64-v8a:${geckoVersion}"
+}

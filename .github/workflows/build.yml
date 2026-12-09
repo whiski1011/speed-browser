@@ -1,0 +1,102 @@
+name: Build & Release
+
+# Chạy khi có mã mới, khi bấm tay, và mỗi ngày để kiểm tra bản vá bảo mật GeckoView (lõi Firefox).
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 20 * * *"   # 03:17 sáng giờ Việt Nam
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Kiểm tra bản GeckoView mới nhất
+        id: gecko
+        run: |
+          CURRENT=$(grep -oP 'def geckoVersion = "\K[^"]+' app/build.gradle)
+          LATEST=$(curl -fsSL https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/maven-metadata.xml | grep -oP '(?<=<release>)[^<]+')
+          echo "Hiện tại: $CURRENT — Mới nhất: $LATEST"
+          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
+          if [ -n "$LATEST" ] && [ "$LATEST" != "$CURRENT" ] && [ "$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -1)" = "$LATEST" ]; then
+            sed -i "s/def geckoVersion = \"$CURRENT\"/def geckoVersion = \"$LATEST\"/" app/build.gradle
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+            echo "version=$LATEST" >> "$GITHUB_OUTPUT"
+          else
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "version=$CURRENT" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dừng nếu lịch chạy hằng ngày không có bản mới
+        id: go
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "${{ steps.gecko.outputs.updated }}" != "true" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        if: steps.go.outputs.run == 'true'
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cài Android SDK 37
+        if: steps.go.outputs.run == 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" > /dev/null
+
+      - name: Chuẩn bị khóa ký
+        if: steps.go.outputs.run == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::Thiếu secret SIGNING_KEYSTORE_B64"; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "SIGNING_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        if: steps.go.outputs.run == 'true'
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Lưu phiên bản GeckoView mới vào repo
+        if: steps.go.outputs.run == 'true' && steps.gecko.outputs.updated == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/build.gradle
+          git commit -m "Cập nhật GeckoView lên ${{ steps.gecko.outputs.version }}"
+          git push
+
+      - name: Phát hành
+        if: steps.go.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          VC=$("$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$APK" | grep -oP "versionCode='\K[0-9]+")
+          VN=$("$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$APK" | grep -oP "versionName='\K[^']+")
+          GV="${{ steps.gecko.outputs.version }}"
+          TAG="v${VC}"
+          cp "$APK" "SpeedBrowser-${VC}.apk"
+          if [ "${{ steps.gecko.outputs.updated }}" = "true" ]; then
+            WHY="Cập nhật lõi GeckoView (Firefox) lên ${GV} — gồm các bản vá bảo mật mới nhất của Mozilla."
+          else
+            WHY="Cập nhật tính năng / sửa lỗi: ${{ github.event.head_commit.message }}"
+          fi
+          printf '%s\n\nLõi: GeckoView %s\n\nversionCode: %s\n' "$WHY" "$GV" "$VC" > notes.md
+          gh release create "$TAG" "SpeedBrowser-${VC}.apk" --title "Speed Browser ${VN}" --notes-file notes.md --latest

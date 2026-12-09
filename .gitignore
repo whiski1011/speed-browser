@@ -1,0 +1,6 @@
+signing/
+local.properties
+build/
+.gradle/
+app/build/
+*.apk
