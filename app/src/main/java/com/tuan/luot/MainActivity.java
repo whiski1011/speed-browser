@@ -2294,6 +2294,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (updateReceiver != null) { try { unregisterReceiver(updateReceiver); } catch (Exception ignored) { } updateReceiver = null; }
         try { geckoView.releaseSession(); } catch (Exception ignored) { }
         for (Tab t : tabs) destroyWv(t);
         super.onDestroy();
@@ -3332,7 +3333,7 @@ public class MainActivity extends Activity {
                     if (a.optString("name").endsWith(".apk")) { apk = a.optString("browser_download_url"); size = a.optLong("size", -1); }
                 }
                 sp.edit().putLong("lastUpdateCheck", System.currentTimeMillis()).apply();
-                final String fapk = apk, title = o.optString("name");
+                final String fapk = apk, title = o.optString("name"), page = o.optString("html_url");
                 final long fsize = size;
                 final String changes = notes.replaceAll("(?m)^versionCode:.*$", "").trim();
                 ui.post(() -> {
@@ -3340,7 +3341,8 @@ public class MainActivity extends Activity {
                         new AlertDialog.Builder(this)
                                 .setTitle("Có bản cập nhật mới")
                                 .setMessage(title + (fsize > 0 ? String.format(Locale.US, " · %.0f MB", fsize / 1048576f) : "") + "\n\n" + changes)
-                                .setPositiveButton("Cập nhật", (d, w) -> downloadUpdate(fapk, fsize))
+                                .setPositiveButton("Cập nhật", (d, w) -> downloadUpdate(fapk, page))
+                                .setNeutralButton("Mở trang tải", (d, w) -> newTab(page, false, true))
                                 .setNegativeButton("Để sau", null)
                                 .show();
                     } else if (manual) toast("Bạn đang dùng bản mới nhất");
@@ -3351,14 +3353,64 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    void downloadUpdate(String url, long size) {
-        toast("Đang tải bản cập nhật…");
-        executor.fetch(new WebRequest.Builder(url).build())
-                .accept(r -> {
-                    if (r == null || r.body == null || r.statusCode >= 400) { toast("Không tải được bản cập nhật"); return; }
-                    saveStream(r.body, "SpeedBrowser-update-" + System.currentTimeMillis() / 1000 + ".apk",
-                            "application/vnd.android.package-archive", size, this::installApk);
-                }, e -> toast("Không tải được bản cập nhật"));
+    static final String APK_MIME = "application/vnd.android.package-archive";
+    long updateDownloadId = -1;
+    String updatePage;
+    android.content.BroadcastReceiver updateReceiver;
+
+    /** Tải bản cập nhật bằng trình tải xuống của Android (tự theo chuyển hướng, có thông báo tiến trình). */
+    void downloadUpdate(String url, String page) {
+        updatePage = page;
+        try {
+            DownloadManager dm = getSystemService(DownloadManager.class);
+            File old = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "SpeedBrowser-update.apk");
+            //noinspection ResultOfMethodCallIgnored
+            old.delete();
+            DownloadManager.Request rq = new DownloadManager.Request(Uri.parse(url));
+            rq.setTitle("Speed Browser – bản cập nhật");
+            rq.setDescription("Đang tải bản mới…");
+            rq.setMimeType(APK_MIME);
+            rq.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            rq.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "SpeedBrowser-update.apk");
+            updateDownloadId = dm.enqueue(rq);
+            listenUpdateDownload();
+            toast("Đang tải bản cập nhật, xem tiến trình ở thanh thông báo");
+        } catch (Exception e) {
+            updateFailed();
+        }
+    }
+
+    void listenUpdateDownload() {
+        if (updateReceiver != null) return;
+        updateReceiver = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                long id = i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                if (id != updateDownloadId) return;
+                DownloadManager dm = getSystemService(DownloadManager.class);
+                boolean ok = false;
+                try (android.database.Cursor cur = dm.query(new DownloadManager.Query().setFilterById(id))) {
+                    if (cur != null && cur.moveToFirst())
+                        ok = cur.getInt(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL;
+                } catch (Exception ignored) { }
+                if (ok) {
+                    Uri u = dm.getUriForDownloadedFile(id);
+                    if (u != null) { installApk(u); return; }
+                }
+                updateFailed();
+            }
+        };
+        android.content.IntentFilter f = new android.content.IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(updateReceiver, f, Context.RECEIVER_EXPORTED);
+        else registerReceiver(updateReceiver, f);
+    }
+
+    void updateFailed() {
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Không tải được bản cập nhật")
+                .setMessage("Kiểm tra kết nối mạng rồi thử lại, hoặc mở trang tải về để tải thủ công.")
+                .setNegativeButton("Đóng", null);
+        if (updatePage != null && !updatePage.isEmpty()) b.setPositiveButton("Mở trang tải", (d, w) -> newTab(updatePage, false, true));
+        b.show();
     }
 
     void installApk(Uri uri) {
@@ -3375,7 +3427,7 @@ public class MainActivity extends Activity {
         }
         try {
             Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.setDataAndType(uri, APK_MIME);
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         } catch (Exception e) {
