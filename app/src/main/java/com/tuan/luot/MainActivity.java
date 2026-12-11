@@ -1630,29 +1630,34 @@ public class MainActivity extends Activity {
     }
 
     /** Đóng tab từ màn hình tab: tự chuyển sang tab bên cạnh, hết tab thì về trang chủ. */
+    /** Đóng tab từ màn hình tab: màn hình tab vẫn mở với các tab còn lại; chỉ khi hết tab mới về trang chủ. */
     void closeFromGrid(Tab t) {
         boolean inc = t.incognito;
+        boolean wasCur = cur == t;
         List<Tab> group = new ArrayList<>();
         for (Tab x : tabs) if (x.incognito == inc) group.add(x);
         int gi = group.indexOf(t);
         Tab next = null;
         if (group.size() > 1) next = gi + 1 < group.size() ? group.get(gi + 1) : group.get(gi - 1);
         tabs.remove(t);
-        if (cur == t) cur = null;
+        if (wasCur) cur = null;
         destroyWv(t);
         if (inc && !hasIncognito()) clearIncognitoTraces();
+
+        if (tabs.isEmpty()) {
+            // đóng tab cuối cùng -> về trang chủ
+            hideTabs();
+            newTab(null, false, true);
+            return;
+        }
         if (next == null && inc) {
-            // hết tab ẩn danh: quay về tab thường gần nhất
+            // hết tab ẩn danh: chuyển màn hình tab sang nhóm tab thường
             for (Tab x : tabs) if (!x.incognito && (next == null || x.lastUsed > next.lastUsed)) next = x;
+            gridIncognito = false;
         }
-        hideTabs();
-        if (next != null) {
-            switchTo(next);
-        } else {
-            cur = null;
-            newTab(null, false, true); // đóng tab cuối cùng -> về trang chủ
-        }
-        toast(inc ? "Đã đóng tab ẩn danh" : "Đã đóng tab");
+        if (wasCur && next != null) switchTo(next);   // đổi tab đang dùng ở phía sau, không đóng màn hình tab
+        else updateUi();
+        if (tabsShown()) buildTabGrid();
     }
 
     void closeGroup(boolean inc) {
@@ -1665,7 +1670,8 @@ public class MainActivity extends Activity {
         if (tabs.isEmpty()) newTab(null, false, true);
         else if (cur == null) switchTo(tabs.get(tabs.size() - 1));
         else updateUi();
-        hideTabs();
+        if (inc && tabsShown() && !tabs.isEmpty()) { gridIncognito = false; buildTabGrid(); }
+        else hideTabs();
     }
 
     // ---------- Dấu trang ----------
