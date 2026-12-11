@@ -54,6 +54,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.window.OnBackInvokedDispatcher;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -2020,6 +2021,10 @@ public class MainActivity extends Activity {
         db = new Db(this);
         blockedTotal.set(sp.getLong("blockedTotal", 0));
         buildUi();
+        if (Build.VERSION.SDK_INT >= 33) {
+            // Android 13+ (bắt buộc từ Android 16): cử chỉ vuốt Quay lại đi qua bộ xử lý này thay cho onBackPressed
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+        }
         geckoView = new GeckoView(this);
         webHolder.addView(geckoView, new FrameLayout.LayoutParams(-1, -1));
         initRuntime();
@@ -3276,7 +3281,10 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    public void onBackPressed() {
+    public void onBackPressed() { handleBack(); }
+
+    /** Quay lại: thoát toàn màn hình → đóng bảng → lùi trang → đóng tab bật lên → nhấn 2 lần để thoát. */
+    void handleBack() {
         if (inFullscreen) { exitFullscreen(); return; }
         if (tabsShown()) { hideTabs(); return; }
         if (findBar.getVisibility() == View.VISIBLE) { closeFind(); return; }
