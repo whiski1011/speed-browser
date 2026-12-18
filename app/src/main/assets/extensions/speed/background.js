@@ -8,8 +8,18 @@ const SOURCES = [
 const URL_PATTERNS = ["/pagead/", "/adserver", "/ads/banner", "googleads.", "/adsbygoogle", "/doubleclick/",
   "/prebid", "/adframe", "/ad_banner", "/popunder", "/pop-under"];
 
+// Dịch vụ Captcha / chống bot: KHÔNG BAO GIỜ chặn, để Captcha tải đủ và qua được ngay
+const NEVER_BLOCK = ["recaptcha.net", "hcaptcha.com", "challenges.cloudflare.com", "turnstile.cloudflare.com", "arkoselabs.com",
+  "funcaptcha.com", "geetest.com", "geevisit.com", "captcha-delivery.com", "friendlycaptcha.com", "mtcaptcha.com", "perimeterx.net",
+  "px-cdn.net", "px-cloud.net", "awswaf.com", "token.awswaf.com"];
+function neverBlock(h, url) {
+  if (url && url.indexOf("/recaptcha/") >= 0) return true;
+  for (const d of NEVER_BLOCK) if (h === d || h.endsWith("." + d)) return true;
+  return false;
+}
+
 let hosts = new Set();
-let cfg = { on: true, allow: new Set(), dark: false };
+let cfg = { on: true, allow: new Set(), dark: false, popup: true, cookies: true };
 const counts = {};        // tabId -> số mục đã chặn trên trang hiện tại
 const pending = {};       // tabId -> hẹn giờ gửi số đếm
 let totalDelta = 0;
@@ -28,7 +38,10 @@ function connect() {
 function onAppMessage(m) {
   if (!m) return;
   if (m.t === "cfg") {
-    cfg = { on: !!m.on, allow: new Set(m.allow || []), dark: !!m.dark };
+    cfg = { on: !!m.on, allow: new Set(m.allow || []), dark: !!m.dark, popup: m.popup !== false, cookies: m.cookies !== false };
+  } else if (m.t === "check") {
+    const h = (m.host || "").toLowerCase();
+    port && port.postMessage({ t: "checkResult", id: m.id, ad: cfg.on && !neverBlock(h, "") && isAdHost(h) });
   } else if (m.t === "update") {
     updateLists().then(n => port && port.postMessage({ t: "updated", n }))
       .catch(() => port && port.postMessage({ t: "updated", n: -1 }));
@@ -118,6 +131,7 @@ browser.webRequest.onBeforeRequest.addListener(d => {
   if (th && cfg.allow.has(th)) return {};
   const h = hostOf(d.url);
   if (!h) return {};
+  if (neverBlock(h, d.url)) return {};
   if (th && (h === th || h.endsWith("." + th))) return {};
   if (isAdHost(h) || isAdUrl(d.url)) { bump(d.tabId); return { cancel: true }; }
   return {};
@@ -128,7 +142,9 @@ browser.tabs.onRemoved.addListener(id => { delete counts[id]; });
 browser.runtime.onMessage.addListener((m, sender) => {
   if (m && m.t === "state") {
     const h = base(m.host || "");
-    return Promise.resolve({ on: cfg.on && !cfg.allow.has(h), dark: cfg.dark,
+    const allowed = cfg.allow.has(h);
+    return Promise.resolve({ on: cfg.on && !allowed, dark: cfg.dark,
+      popup: cfg.on && cfg.popup && !allowed, cookies: cfg.cookies && !allowed,
       n: sender.tab ? (counts[sender.tab.id] || 0) : 0 });
   }
 });

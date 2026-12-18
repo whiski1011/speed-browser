@@ -76,6 +76,7 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.mozilla.geckoview.AllowOrDeny;
+import org.mozilla.geckoview.Autocomplete;
 import org.mozilla.geckoview.BasicSelectionActionDelegate;
 import org.mozilla.geckoview.ContentBlocking;
 import org.mozilla.geckoview.GeckoResult;
@@ -125,7 +126,7 @@ public class MainActivity extends Activity {
     static final String EXT_ID = "speed@tuan.luot";
     static final String EXT_URI = "resource://android/assets/extensions/speed/";
     static final int MAX_LIVE_TABS = 5;
-    static final int REQ_FILE = 1, REQ_STORAGE = 2, REQ_ANDROID_PERM = 3, REQ_NOTIF = 9;
+    static final int REQ_FILE = 1, REQ_STORAGE = 2, REQ_ANDROID_PERM = 3, REQ_AUTH = 4, REQ_NOTIF = 9;
 
     static final String[] ENGINE_NAMES = {"Google", "Bing", "DuckDuckGo", "Cốc Cốc"};
     static final String[] ENGINE_URLS = {
@@ -150,7 +151,7 @@ public class MainActivity extends Activity {
     static final class Tab {
         Web wv;
         String url, title = "";
-        boolean incognito, desktop, popup, external;
+        boolean incognito, desktop, popup, external, popupFresh;
         final AtomicInteger blocked = new AtomicInteger();
         volatile String pageHost = "";
         volatile boolean allowAds;
@@ -1103,6 +1104,7 @@ public class MainActivity extends Activity {
         Object[][] items = {
                 {R.drawable.ic_bookmark, "Dấu trang", (Runnable) this::showBookmarks},
                 {R.drawable.ic_history, "Lịch sử", (Runnable) this::showHistory},
+                {R.drawable.ic_lock, "Mật khẩu", (Runnable) this::showPasswords},
                 {R.drawable.ic_download, "Tải xuống", (Runnable) () -> {
                     try { startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); } catch (Exception e) { toast("Không mở được"); }
                 }},
@@ -1919,7 +1921,15 @@ public class MainActivity extends Activity {
         switchRow(list, "Yêu cầu không bán dữ liệu (GPC)", "Báo cho trang web không bán / chia sẻ dữ liệu của bạn", "gpc", true, v -> applySettingsAll());
         switchRow(list, "Xóa dữ liệu khi thoát", "Xóa lịch sử, bộ nhớ đệm, cookie khi bấm Thoát trong menu", "clearOnExit", false, null);
 
+        section(list, "Mật khẩu");
+        switchRow(list, "Lưu và tự điền mật khẩu", "Hỏi lưu khi bạn đăng nhập, tự điền lần sau (mã hóa trên máy)", "savePasswords", true, v -> applySettingsAll());
+        clickRow(list, "Mật khẩu đã lưu", vault.count() + " tài khoản · cần vân tay / mã khóa để xem", this::showPasswords);
+        clickRow(list, "Trang không bao giờ lưu", vault.nevers().size() + " trang", this::showNeverList);
+
         section(list, "Chặn quảng cáo & quyền riêng tư");
+        switchRow(list, "Chặn pop-up & chuyển hướng quảng cáo", "Đóng tab quảng cáo tự bật, chặn trang tự chuyển sang quảng cáo, ẩn khung quảng cáo che màn hình", "popupGuard", true, v -> sendCfg());
+        switchRow(list, "Ẩn thông báo cookie", "Ẩn các bảng hỏi chấp nhận cookie che nội dung trang", "cookieBanners", true, v -> sendCfg());
+        clickRow(list, "Giảm số lần gặp Captcha", "Dịch vụ Captcha luôn được cho phép · cài Privacy Pass", this::showCaptchaHelp);
         switchRow(list, "Chặn quảng cáo", "Chặn quảng cáo, trình theo dõi, mã độc", "adblock", true, v -> { sendCfg(); if (cur != null && cur.wv != null) cur.wv.reload(); updateShield(); });
         TextView[] listV = new TextView[1];
         listV[0] = clickRow(list, "Cập nhật danh sách chặn", String.format(Locale.US, "%,d", adHostCount).replace(',', '.') + " tên miền (hostsVN + AdAway)", () -> {
@@ -2055,7 +2065,7 @@ public class MainActivity extends Activity {
             boolean strict = sp.getBoolean("etpStrict", false);
             GeckoRuntimeSettings.Builder rb = new GeckoRuntimeSettings.Builder()
                     .aboutConfigEnabled(false)
-                    .loginAutofillEnabled(false)
+                    .loginAutofillEnabled(sp.getBoolean("savePasswords", true))
                     .automaticFontSizeAdjustment(false)
                     .fontSizeFactor(sp.getInt("textZoom", 100) / 100f)
                     .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_LIGHT)
@@ -2079,6 +2089,8 @@ public class MainActivity extends Activity {
         }
         applyRuntimeSettings();
         executor = new GeckoWebExecutor(runtime);
+        vault = new Vault(this);
+        runtime.setAutocompleteStorageDelegate(vaultDelegate);
         installShield();
     }
 
@@ -2100,6 +2112,7 @@ public class MainActivity extends Activity {
         s.setFontSizeFactor(sp.getInt("textZoom", 100) / 100f);
         s.setAllowInsecureConnections(sp.getBoolean("httpsOnly", false) ? GeckoRuntimeSettings.HTTPS_ONLY : GeckoRuntimeSettings.ALLOW_ALL);
         s.setGlobalPrivacyControl(sp.getBoolean("gpc", true));
+        s.setLoginAutofillEnabled(sp.getBoolean("savePasswords", true));
         boolean strict = sp.getBoolean("etpStrict", false);
         ContentBlocking.Settings c = s.getContentBlocking();
         c.setAntiTracking(trackingCategories(strict));
@@ -2172,6 +2185,191 @@ public class MainActivity extends Activity {
         }, e -> toast("Không khởi động được bộ chặn quảng cáo"));
     }
 
+    final Map<Integer, java.util.function.Consumer<Boolean>> pendingChecks = new HashMap<>();
+    int checkSeq;
+
+    /** Hỏi bộ chặn xem tên miền có phải quảng cáo không (trả lời trong ~800ms, quá hạn thì cho qua). */
+    GeckoResult<AllowOrDeny> checkAdNavigation(Tab t, String host, boolean popupTab) {
+        GeckoResult<AllowOrDeny> r = new GeckoResult<>();
+        final int id = ++checkSeq;
+        final boolean[] done = {false};
+        pendingChecks.put(id, ad -> {
+            if (done[0]) return;
+            done[0] = true;
+            if (ad) {
+                r.complete(AllowOrDeny.DENY);
+                if (popupTab) { ui.post(() -> { if (tabs.contains(t)) closeTab(t); }); toast("Đã chặn cửa sổ quảng cáo bật lên"); }
+                else toast("Đã chặn chuyển hướng tới trang quảng cáo");
+            } else r.complete(AllowOrDeny.ALLOW);
+        });
+        try { sBgPort.postMessage(new JSONObject().put("t", "check").put("id", id).put("host", host)); }
+        catch (Exception e) { pendingChecks.remove(id); done[0] = true; r.complete(AllowOrDeny.ALLOW); return r; }
+        ui.postDelayed(() -> {
+            java.util.function.Consumer<Boolean> cb = pendingChecks.remove(id);
+            if (cb != null) cb.accept(false);
+        }, 800);
+        return r;
+    }
+
+    // ---------- Kho mật khẩu ----------
+    Vault vault;
+
+    final Autocomplete.StorageDelegate vaultDelegate = new Autocomplete.StorageDelegate() {
+        @Override public GeckoResult<Autocomplete.LoginEntry[]> onLoginFetch(String domain) {
+            if (!sp.getBoolean("savePasswords", true)) return GeckoResult.fromValue(new Autocomplete.LoginEntry[0]);
+            return GeckoResult.fromValue(vault.entriesFor(domain));
+        }
+        @Override public GeckoResult<Autocomplete.LoginEntry[]> onLoginFetch() {
+            if (!sp.getBoolean("savePasswords", true)) return GeckoResult.fromValue(new Autocomplete.LoginEntry[0]);
+            return GeckoResult.fromValue(vault.allEntries());
+        }
+        @Override public void onLoginSave(Autocomplete.LoginEntry e) { if (sp.getBoolean("savePasswords", true)) vault.save(e); }
+        @Override public void onLoginUsed(Autocomplete.LoginEntry e, int fields) { vault.used(e); }
+    };
+
+    Runnable pendingAuth;
+
+    /** Xác thực bằng vân tay / khuôn mặt / mã khóa màn hình trước khi xem mật khẩu. */
+    void authenticate(Runnable ok) {
+        android.app.KeyguardManager km = getSystemService(android.app.KeyguardManager.class);
+        if (km == null || !km.isDeviceSecure()) {
+            new AlertDialog.Builder(this).setTitle("Máy chưa đặt khóa màn hình")
+                    .setMessage("Nên đặt mã PIN / vân tay cho điện thoại để bảo vệ mật khẩu đã lưu.")
+                    .setPositiveButton("Vẫn mở", (d, w) -> ok.run()).setNegativeButton("Hủy", null).show();
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                new android.hardware.biometrics.BiometricPrompt.Builder(this)
+                        .setTitle("Mở kho mật khẩu")
+                        .setSubtitle("Xác thực để xem mật khẩu đã lưu")
+                        .setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                | android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                        .build()
+                        .authenticate(new android.os.CancellationSignal(), getMainExecutor(),
+                                new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                                    @Override public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) { ok.run(); }
+                                });
+                return;
+            }
+        } catch (Exception ignored) { }
+        @SuppressWarnings("deprecation")
+        Intent i = km.createConfirmDeviceCredentialIntent("Mở kho mật khẩu", "Xác thực để xem mật khẩu đã lưu");
+        if (i == null) { ok.run(); return; }
+        pendingAuth = ok;
+        startActivityForResult(i, REQ_AUTH);
+    }
+
+    void showPasswords() { authenticate(this::showVaultList); }
+
+    void showVaultList() {
+        LinearLayout box = vbox();
+        box.addView(handle());
+        final Dialog[] dlg = new Dialog[1];
+        TextView h = label("Mật khẩu đã lưu", 17, cText, true);
+        h.setPadding(dp(18), dp(2), dp(18), dp(6));
+        box.addView(h);
+        EditText search = new EditText(this);
+        search.setHint("Tìm theo trang hoặc tài khoản");
+        search.setSingleLine(true);
+        search.setTextSize(14);
+        search.setTextColor(cText);
+        search.setHintTextColor(cHint);
+        search.setBackground(round(cUrlBg, 18));
+        search.setPadding(dp(14), dp(8), dp(14), dp(8));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.setMargins(dp(16), 0, dp(16), dp(6));
+        box.addView(search, slp);
+        LinearLayout list = vbox();
+        list.setPadding(0, 0, 0, dp(12));
+        Runnable[] fill = new Runnable[1];
+        fill[0] = () -> {
+            list.removeAllViews();
+            String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+            List<Vault.Login> all = vault.all();
+            int shown = 0;
+            for (Vault.Login l : all) {
+                if (!q.isEmpty() && !l.host().toLowerCase(Locale.ROOT).contains(q) && !l.user.toLowerCase(Locale.ROOT).contains(q)) continue;
+                shown++;
+                LinearLayout row = listRow(R.drawable.ic_lock, iconCache.get(l.host()), baseHost(l.host()), l.user.isEmpty() ? "(không có tên đăng nhập)" : l.user);
+                row.setOnClickListener(v -> loginActions(l, fill[0], dlg));
+                list.addView(row);
+            }
+            if (shown == 0) {
+                TextView e = label(all.isEmpty() ? "Chưa có mật khẩu nào.\nKhi bạn đăng nhập một trang, Speed Browser sẽ hỏi có lưu mật khẩu không." : "Không tìm thấy.", 14, cHint, false);
+                e.setPadding(dp(18), dp(12), dp(18), dp(24));
+                list.addView(e);
+            }
+        };
+        fill[0].run();
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence x, int a, int b, int c) { }
+            public void onTextChanged(CharSequence x, int a, int b, int c) { }
+            public void afterTextChanged(Editable e) { fill[0].run(); }
+        });
+        box.addView(limitedScroll(list, 60));
+        dlg[0] = sheet(box);
+        if (dlg[0].getWindow() != null) dlg[0].getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE); // chặn chụp màn hình
+    }
+
+    void loginActions(Vault.Login l, Runnable refresh, Dialog[] parent) {
+        String[] items = {"Hiện mật khẩu", "Sao chép mật khẩu", "Sao chép tên đăng nhập", "Mở trang", "Xóa"};
+        new AlertDialog.Builder(this).setTitle(l.host() + (l.user.isEmpty() ? "" : "\n" + l.user))
+                .setItems(items, (d, w) -> {
+                    switch (w) {
+                        case 0:
+                            AlertDialog a = new AlertDialog.Builder(this).setTitle(l.user.isEmpty() ? l.host() : l.user).setMessage(l.pass)
+                                    .setPositiveButton("Đóng", null).create();
+                            if (a.getWindow() != null) a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                            a.show();
+                            break;
+                        case 1: copySecret(l.pass); break;
+                        case 2: copy(l.user); break;
+                        case 3: if (parent[0] != null) parent[0].dismiss(); newTab(l.origin, false, true); break;
+                        case 4:
+                            new AlertDialog.Builder(this).setMessage("Xóa mật khẩu của " + l.host() + "?")
+                                    .setPositiveButton("Xóa", (d2, w2) -> { vault.delete(l.guid); refresh.run(); })
+                                    .setNegativeButton("Hủy", null).show();
+                            break;
+                    }
+                }).show();
+    }
+
+    void copySecret(String s) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        ClipData cd = ClipData.newPlainText("password", s);
+        if (Build.VERSION.SDK_INT >= 33) {
+            android.os.PersistableBundle ex = new android.os.PersistableBundle();
+            ex.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true);
+            cd.getDescription().setExtras(ex);
+        }
+        cm.setPrimaryClip(cd);
+        toast("Đã sao chép mật khẩu (sẽ tự xóa sau 60 giây)");
+        ui.postDelayed(() -> { try { if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip(); } catch (Exception ignored) { } }, 60_000);
+    }
+
+    void showNeverList() {
+        List<String> list = vault.nevers();
+        if (list.isEmpty()) { toast("Chưa có trang nào"); return; }
+        boolean[] keep = new boolean[list.size()];
+        java.util.Arrays.fill(keep, true);
+        new AlertDialog.Builder(this).setTitle("Bỏ chọn để cho phép lưu lại")
+                .setMultiChoiceItems(list.toArray(new String[0]), keep, (d, w, c) -> keep[w] = c)
+                .setPositiveButton("Lưu", (d, w) -> { for (int i = 0; i < list.size(); i++) if (!keep[i]) vault.removeNever(list.get(i)); })
+                .setNegativeButton("Hủy", null).show();
+    }
+
+    void showCaptchaHelp() {
+        new AlertDialog.Builder(this).setTitle("Giảm số lần gặp Captcha")
+                .setMessage("Speed Browser không tự giải Captcha (đó là lớp bảo vệ chống bot của trang web), nhưng đã làm những việc giúp bạn ít bị hỏi hơn:\n\n"
+                        + "• Không bao giờ chặn các dịch vụ Captcha (reCAPTCHA, hCaptcha, Cloudflare Turnstile…), nên Captcha luôn tải đủ và qua được ngay lần đầu.\n"
+                        + "• Giữ cookie “đã xác minh” của trang để không phải làm lại mỗi lần mở.\n\n"
+                        + "Mẹo thêm:\n• Để Chống theo dõi ở mức Tiêu chuẩn (mức Nghiêm ngặt dễ bị hỏi Captcha hơn).\n"
+                        + "• Cài Privacy Pass của Cloudflare: giải 1 lần, được dùng lại cho nhiều trang dùng Cloudflare / hCaptcha.")
+                .setPositiveButton("Cài Privacy Pass", (d, w) -> installAddon("privacy-pass", "Privacy Pass"))
+                .setNegativeButton("Đóng", null).show();
+    }
+
     final WebExtension.PortDelegate bgPortDelegate = new WebExtension.PortDelegate() {
         @Override public void onPortMessage(Object m, WebExtension.Port p) {
             if (!(m instanceof JSONObject)) return;
@@ -2180,6 +2378,11 @@ public class MainActivity extends Activity {
                 case "total": blockedTotal.addAndGet(o.optLong("n")); break;
                 case "hosts": adHostCount = o.optInt("n"); break;
                 case "hello": lastCfg = ""; sendCfg(); break;
+                case "checkResult": {
+                    java.util.function.Consumer<Boolean> cb = pendingChecks.remove(o.optInt("id"));
+                    if (cb != null) cb.accept(o.optBoolean("ad"));
+                    break;
+                }
                 case "updated":
                     int n = o.optInt("n");
                     if (onListUpdated != null) { Runnable r = onListUpdated; onListUpdated = null; listResult = n; r.run(); }
@@ -2240,6 +2443,8 @@ public class MainActivity extends Activity {
             o.put("on", sp.getBoolean("adblock", true));
             o.put("allow", new JSONArray(sp.getStringSet("allow", new HashSet<>())));
             o.put("dark", false);
+            o.put("popup", sp.getBoolean("popupGuard", true));
+            o.put("cookies", sp.getBoolean("cookieBanners", true));
             String s = o.toString();
             if (s.equals(lastCfg)) return;
             lastCfg = s;
@@ -2268,12 +2473,14 @@ public class MainActivity extends Activity {
             List<String> items = new ArrayList<>();
             for (WebExtension e : mine) items.add("✓ " + (e.metaData != null ? e.metaData.name : e.id) + "  (chạm để gỡ)");
             items.add("+ Cài uBlock Origin (chặn quảng cáo mạnh)");
+            items.add("+ Cài Privacy Pass (giảm Captcha Cloudflare / hCaptcha)");
             new AlertDialog.Builder(this).setTitle("Tiện ích")
                     .setItems(items.toArray(new String[0]), (d, w) -> {
                         if (w < mine.size()) {
                             WebExtension e = mine.get(w);
                             runtime.getWebExtensionController().uninstall(e).accept(v -> toast("Đã gỡ tiện ích"), err -> toast("Không gỡ được"));
-                        } else installAddon("ublock-origin", "uBlock Origin");
+                        } else if (w == mine.size()) installAddon("ublock-origin", "uBlock Origin");
+                        else installAddon("privacy-pass", "Privacy Pass");
                     }).show();
         }, e -> toast("Không đọc được danh sách tiện ích"));
     }
@@ -2470,6 +2677,14 @@ public class MainActivity extends Activity {
             Uri u = Uri.parse(req.uri);
             String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
             if (HOME_HOST.equals(u.getHost())) { handleHomeAction(t, u); return GeckoResult.deny(); }
+            if ((scheme.equals("http") || scheme.equals("https")) && !req.isDirectNavigation && sBgPort != null
+                    && sp.getBoolean("popupGuard", true) && sp.getBoolean("adblock", true) && !t.allowAds) {
+                String host = u.getHost() == null ? "" : u.getHost();
+                boolean freshPopup = t.popupFresh;
+                t.popupFresh = false;
+                boolean autoRedirect = !req.hasUserGesture && !req.isRedirect && w.url.startsWith("http") && !baseHost(host).equals(t.pageHost);
+                if (freshPopup || autoRedirect) return checkAdNavigation(t, host, freshPopup);
+            }
             switch (scheme) {
                 case "http": case "https": case "about": case "data": case "blob": case "file":
                 case "moz-extension": case "resource": case "javascript": case "view-source":
@@ -2484,6 +2699,7 @@ public class MainActivity extends Activity {
             Tab nt = new Tab();
             nt.incognito = t.incognito;
             nt.popup = true;
+            nt.popupFresh = true;
             nt.desktop = t.desktop;
             nt.url = uri;
             createWebView(nt, false);
@@ -2819,6 +3035,43 @@ public class MainActivity extends Activity {
                     .setPositiveButton("Gửi lại", (d, x) -> r.complete(p.confirm(AllowOrDeny.ALLOW)))
                     .setNegativeButton("Hủy", (d, x) -> r.complete(p.confirm(AllowOrDeny.DENY)))
                     .setOnCancelListener(d -> r.complete(p.confirm(AllowOrDeny.DENY))).show();
+            return r;
+        }
+
+        @Override
+        public GeckoResult<PromptResponse> onLoginSave(GeckoSession s, AutocompleteRequest<Autocomplete.LoginSaveOption> req) {
+            if (t.incognito || !sp.getBoolean("savePasswords", true) || req.options == null || req.options.length == 0)
+                return GeckoResult.fromValue(req.dismiss());
+            Autocomplete.LoginSaveOption opt = req.options[0];
+            Autocomplete.LoginEntry e = opt.value;
+            if (vault.isNever(e.origin)) return GeckoResult.fromValue(req.dismiss());
+            boolean update = vault.hasUser(e.origin, e.username);
+            GeckoResult<PromptResponse> r = new GeckoResult<>();
+            String who = TextUtils.isEmpty(e.username) ? "(không có tên đăng nhập)" : e.username;
+            new AlertDialog.Builder(MainActivity.this)
+                    .setTitle(update ? "Cập nhật mật khẩu?" : "Lưu mật khẩu?")
+                    .setMessage(baseHost(hostOf(e.origin)) + "\nTài khoản: " + who + "\n\nMật khẩu được mã hóa và chỉ lưu trên máy này.")
+                    .setPositiveButton(update ? "Cập nhật" : "Lưu", (d, x) -> r.complete(req.confirm(opt)))
+                    .setNeutralButton("Không bao giờ", (d, x) -> { vault.addNever(e.origin); r.complete(req.dismiss()); })
+                    .setNegativeButton("Lúc khác", (d, x) -> r.complete(req.dismiss()))
+                    .setOnCancelListener(d -> r.complete(req.dismiss()))
+                    .show();
+            return r;
+        }
+
+        @Override
+        public GeckoResult<PromptResponse> onLoginSelect(GeckoSession s, AutocompleteRequest<Autocomplete.LoginSelectOption> req) {
+            if (req.options == null || req.options.length == 0) return GeckoResult.fromValue(req.dismiss());
+            GeckoResult<PromptResponse> r = new GeckoResult<>();
+            String[] names = new String[req.options.length];
+            for (int i = 0; i < names.length; i++) {
+                Autocomplete.LoginEntry e = req.options[i].value;
+                names[i] = TextUtils.isEmpty(e.username) ? "(không có tên) · " + baseHost(hostOf(e.origin)) : e.username;
+            }
+            new AlertDialog.Builder(MainActivity.this).setTitle("Chọn tài khoản để đăng nhập")
+                    .setItems(names, (d, x) -> r.complete(req.confirm(req.options[x])))
+                    .setOnCancelListener(d -> r.complete(req.dismiss()))
+                    .show();
             return r;
         }
 
@@ -3253,6 +3506,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_AUTH) {
+            if (res == RESULT_OK && pendingAuth != null) pendingAuth.run();
+            pendingAuth = null;
+            return;
+        }
         if (req == REQ_FILE && filePrompt != null && fileResult != null) {
             Uri[] result = null;
             if (res == RESULT_OK && data != null) {
