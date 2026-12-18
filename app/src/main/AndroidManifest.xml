@@ -64,6 +64,7 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <receiver android:name=".Downloader$CancelReceiver" android:exported="false" />
         <activity
             android:name=".CrashActivity"
             android:process=":crash"

@@ -152,6 +152,7 @@ public class MainActivity extends Activity {
         Web wv;
         String url, title = "";
         boolean incognito, desktop, popup, external, popupFresh;
+        String lastLoadUri;
         final AtomicInteger blocked = new AtomicInteger();
         volatile String pageHost = "";
         volatile boolean allowAds;
@@ -1106,7 +1107,7 @@ public class MainActivity extends Activity {
                 {R.drawable.ic_history, "Lịch sử", (Runnable) this::showHistory},
                 {R.drawable.ic_lock, "Mật khẩu", (Runnable) this::showPasswords},
                 {R.drawable.ic_download, "Tải xuống", (Runnable) () -> {
-                    try { startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); } catch (Exception e) { toast("Không mở được"); }
+                    showDownloads();
                 }},
                 {bm ? R.drawable.ic_star : R.drawable.ic_star_border, bm ? "Bỏ dấu trang" : "Thêm dấu trang", (Runnable) () -> {
                     if (!web) { toast("Không thể lưu trang này"); return; }
@@ -1948,6 +1949,19 @@ public class MainActivity extends Activity {
         switchRow(list, "Lưu lịch sử duyệt web", null, "saveHistory", true, null);
         clickRow(list, "Xóa dữ liệu duyệt web", "Lịch sử, bộ nhớ đệm, cookie…", this::showClearData);
 
+        section(list, "Tải xuống");
+        switchRow(list, "Tăng tốc tải xuống", "Chia tệp thành nhiều phần tải song song (máy chủ hỗ trợ mới dùng được)", "dlAccel", true, null);
+        final String[] th = {"2 luồng", "4 luồng (khuyên dùng)", "6 luồng", "8 luồng"};
+        final int[] thv = {2, 4, 6, 8};
+        TextView[] thV = new TextView[1];
+        int curTh = sp.getInt("dlThreads", 4);
+        int curIdx = curTh <= 2 ? 0 : curTh <= 4 ? 1 : curTh <= 6 ? 2 : 3;
+        thV[0] = clickRow(list, "Số luồng tải", th[curIdx], () ->
+                new AlertDialog.Builder(this).setTitle("Số luồng tải cùng lúc")
+                        .setSingleChoiceItems(th, curIdx, (d, w) -> { sp.edit().putInt("dlThreads", thv[w]).apply(); thV[0].setText(th[w]); d.dismiss(); })
+                        .show());
+        clickRow(list, "Tệp đã tải", "Xem tiến trình, mở hoặc chia sẻ tệp", this::showDownloads);
+
         section(list, "Nâng cao");
         switchRow(list, "JavaScript", "Tắt có thể làm nhiều trang không hoạt động", "js", true, v -> applySettingsAll());
         clickRow(list, "Đặt làm trình duyệt mặc định", "Mở cài đặt ứng dụng mặc định", () -> {
@@ -2089,6 +2103,7 @@ public class MainActivity extends Activity {
         }
         applyRuntimeSettings();
         executor = new GeckoWebExecutor(runtime);
+        Downloader.get(this).executor = executor;
         vault = new Vault(this);
         runtime.setAutocompleteStorageDelegate(vaultDelegate);
         installShield();
@@ -2676,6 +2691,7 @@ public class MainActivity extends Activity {
         public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s, GeckoSession.NavigationDelegate.LoadRequest req) {
             Uri u = Uri.parse(req.uri);
             String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+            t.lastLoadUri = req.uri;
             if (HOME_HOST.equals(u.getHost())) { handleHomeAction(t, u); return GeckoResult.deny(); }
             if ((scheme.equals("http") || scheme.equals("https")) && !req.isDirectNavigation && sBgPort != null
                     && sp.getBoolean("popupGuard", true) && sp.getBoolean("adblock", true) && !t.allowAds) {
@@ -2760,7 +2776,7 @@ public class MainActivity extends Activity {
             if (link != null || img != null) linkMenu(t, link, img);
         }
 
-        @Override public void onExternalResponse(GeckoSession s, WebResponse r) { handleDownload(r, t.incognito); }
+        @Override public void onExternalResponse(GeckoSession s, WebResponse r) { handleDownload(r, t.incognito, t.lastLoadUri); }
 
         @Override public void onCloseRequest(GeckoSession s) { closeTab(t); }
 
@@ -3262,36 +3278,168 @@ public class MainActivity extends Activity {
         WebRequest.Builder rb = new WebRequest.Builder(url);
         if (cur != null && currentUrl(cur).startsWith("http")) rb.referrer(currentUrl(cur));
         executor.fetch(rb.build(), priv ? GeckoWebExecutor.FETCH_FLAGS_PRIVATE : GeckoWebExecutor.FETCH_FLAGS_NONE)
-                .accept(r -> handleDownload(r, priv), e -> toast("Không tải được tệp"));
+                .accept(r -> handleDownload(r, priv, url), e -> toast("Không tải được tệp"));
     }
 
-    void handleDownload(WebResponse r, boolean priv) {
+    void handleDownload(WebResponse r, boolean priv) { handleDownload(r, priv, null); }
+
+    /** Đọc thử phần đầu tệp để đặt đúng tên + đuôi, rồi hỏi người dùng. */
+    void handleDownload(WebResponse r, boolean priv, String origUrl) {
         if (r == null || r.body == null) { toast("Không tải được tệp"); return; }
-        String cd = header(r.headers, "Content-Disposition");
-        String mime = header(r.headers, "Content-Type");
-        if (mime != null) mime = mime.split(";")[0].trim();
-        String name = URLUtil.guessFileName(r.uri, cd, mime);
+        final String referrer = cur != null && currentUrl(cur).startsWith("http") ? currentUrl(cur) : null;
+        new Thread(() -> {
+            java.io.BufferedInputStream in = new java.io.BufferedInputStream(r.body, 256 * 1024);
+            byte[] head = new byte[64 * 1024];
+            int n = 0;
+            try {
+                in.mark(256 * 1024);
+                int k;
+                while (n < head.length && (k = in.read(head, n, head.length - n)) > 0) n += k;
+                in.reset();
+            } catch (Exception ignored) { }
+            String cd = Downloader.header(r.headers, "Content-Disposition");
+            String mime = Downloader.header(r.headers, "Content-Type");
+            if (mime != null) mime = mime.split(";")[0].trim().toLowerCase(Locale.ROOT);
+            String name = Downloader.resolveName(cd, r.uri, origUrl, mime, head, n);
+            final String fmime = mime;
+            ui.post(() -> confirmDownload(r, in, origUrl, name, fmime, priv, referrer));
+        }, "dl-probe").start();
+    }
+
+    void confirmDownload(WebResponse r, InputStream body, String origUrl, String name, String mime, boolean priv, String referrer) {
         long len = -1;
-        try { len = Long.parseLong(header(r.headers, "Content-Length")); } catch (Exception ignored) { }
-        final String fmime = mime;
-        final long flen = len;
+        try { len = Long.parseLong(Downloader.header(r.headers, "Content-Length").trim()); } catch (Exception ignored) { }
+        String ar = Downloader.header(r.headers, "Accept-Ranges");
+        boolean canSplit = ar != null && ar.toLowerCase(Locale.ROOT).contains("bytes") && len >= 2L * 1024 * 1024;
+        boolean accel = sp.getBoolean("dlAccel", true);
+        int threads = sp.getInt("dlThreads", 4);
+
+        LinearLayout box = vbox();
+        box.setPadding(dp(22), dp(6), dp(22), 0);
+        EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setText(name);
+        String e = Downloader.ext(name);
+        et.setSelection(0, e.isEmpty() ? name.length() : name.length() - e.length() - 1);
+        box.addView(et);
         String low = name.toLowerCase(Locale.ROOT);
         boolean risky = low.matches(".*\\.(apk|apks|xapk|exe|msi|bat|cmd|scr|vbs|jar|dex|sh)$");
-        String size = len > 0 ? "\n" + (len >= 1048576 ? String.format(Locale.US, "%.1f MB", len / 1048576f) : (len / 1024 + " KB")) : "";
-        new AlertDialog.Builder(this)
-                .setTitle(risky ? "⚠ Tệp có thể gây hại" : "Tải xuống tệp?")
-                .setMessage(risky ? name + size + "\n\nLoại tệp này có thể cài phần mềm độc hại lên thiết bị. Chỉ tải nếu bạn tin tưởng nguồn này.\n\nTừ: " + hostOf(r.uri)
-                        : name + size)
+        StringBuilder info = new StringBuilder();
+        info.append(len > 0 ? Downloader.size(len) : "Không rõ dung lượng");
+        if (accel) info.append(canSplit ? " · ⚡ tăng tốc " + threads + " luồng" : " · máy chủ không hỗ trợ tải đa luồng");
+        info.append("\nTừ: ").append(hostOf(r.uri));
+        if (risky) info.append("\n\n⚠ Loại tệp này có thể cài phần mềm độc hại lên thiết bị. Chỉ tải nếu bạn tin tưởng nguồn này.");
+        TextView tv = label(info.toString(), 13, cHint, false);
+        tv.setPadding(dp(4), dp(8), dp(4), 0);
+        box.addView(tv);
+        final boolean[] started = {false};
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(risky ? "⚠ Tải tệp có thể gây hại?" : "Tải xuống tệp?")
+                .setView(box)
                 .setPositiveButton("Tải xuống", (d, w) -> {
-                    Runnable run = () -> saveStream(r.body, name, fmime, flen);
+                    started[0] = true;
+                    String nm = Downloader.safe(et.getText().toString().trim());
+                    Runnable run = () -> {
+                        Downloader.get(this).start(r, body, origUrl, nm, mime, priv, referrer, accel, threads);
+                        toast("Đang tải: " + nm);
+                    };
                     if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                         pendingDownload = run;
                         requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
                     } else run.run();
                 })
-                .setNegativeButton("Hủy", (d, w) -> closeQuietly(r.body))
-                .setOnCancelListener(d -> closeQuietly(r.body))
-                .show();
+                .setNegativeButton("Hủy", null)
+                .create();
+        dlg.setOnDismissListener(d -> { if (!started[0]) closeQuietly(body); });
+        dlg.show();
+    }
+
+    // ---------- Màn hình Tải xuống ----------
+    void showDownloads() {
+        Downloader dm = Downloader.get(this);
+        LinearLayout box = vbox();
+        box.addView(handle());
+        final Dialog[] dlg = new Dialog[1];
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(18), 0, dp(6), dp(4));
+        head.addView(label("Tải xuống", 17, cText, true), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView folder = label("Thư mục", 13, cAccent, true);
+        folder.setPadding(dp(10), dp(10), dp(10), dp(10));
+        folder.setBackground(ripple(true));
+        folder.setOnClickListener(v -> { try { startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); } catch (Exception ex) { toast("Không mở được"); } });
+        head.addView(folder);
+        TextView clr = label("Xóa danh sách", 13, cHint, true);
+        clr.setPadding(dp(10), dp(10), dp(10), dp(10));
+        clr.setBackground(ripple(true));
+        clr.setOnClickListener(v -> dm.clearFinished());
+        head.addView(clr);
+        box.addView(head);
+        LinearLayout list = vbox();
+        list.setPadding(0, 0, 0, dp(12));
+        Runnable fill = () -> {
+            list.removeAllViews();
+            List<Downloader.Job> js;
+            synchronized (dm.jobs) { js = new ArrayList<>(dm.jobs); }
+            if (js.isEmpty()) {
+                TextView e = label("Chưa có tệp nào.", 14, cHint, false);
+                e.setPadding(dp(18), dp(12), dp(18), dp(24));
+                list.addView(e);
+            }
+            for (Downloader.Job j : js) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(18), dp(10), dp(6), dp(10));
+                row.setBackground(ripple(false));
+                ImageView ic = new ImageView(this);
+                ic.setImageResource(j.state == Downloader.RUNNING ? R.drawable.ic_download : R.drawable.ic_reader);
+                ic.setColorFilter(j.state == Downloader.FAILED ? 0xFFDC2626 : j.state == Downloader.RUNNING ? cAccent : cHint);
+                row.addView(ic, new LinearLayout.LayoutParams(dp(22), dp(22)));
+                LinearLayout tx = vbox();
+                tx.setPadding(dp(14), 0, dp(6), 0);
+                TextView a = label(j.name, 14.5f, cText, false);
+                a.setSingleLine(true);
+                a.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                tx.addView(a);
+                if (j.state == Downloader.RUNNING) {
+                    ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                    pb.setMax(1000);
+                    pb.setIndeterminate(j.total <= 0);
+                    if (j.total > 0) pb.setProgress((int) (j.done.get() * 1000 / j.total));
+                    pb.setProgressTintList(ColorStateList.valueOf(cAccent));
+                    tx.addView(pb, new LinearLayout.LayoutParams(-1, dp(8)));
+                }
+                tx.addView(label(Downloader.status(j), 12, cHint, false));
+                row.addView(tx, new LinearLayout.LayoutParams(0, -2, 1));
+                if (j.state == Downloader.RUNNING) {
+                    ImageView x = iconBtn(R.drawable.ic_close, v -> dm.cancel(j.id));
+                    tintIcons.remove(x);
+                    x.setColorFilter(cHint);
+                    row.addView(x, new LinearLayout.LayoutParams(dp(40), dp(40)));
+                } else if (j.state == Downloader.DONE) {
+                    row.setOnClickListener(v -> { try { startActivity(dm.openIntent(j)); } catch (Exception ex) { toast("Không có ứng dụng mở được tệp này"); } });
+                    row.setOnLongClickListener(v -> {
+                        new AlertDialog.Builder(this).setTitle(j.name).setItems(new String[]{"Mở", "Chia sẻ", "Xóa khỏi danh sách"}, (d, w) -> {
+                            if (w == 0) { try { startActivity(dm.openIntent(j)); } catch (Exception ex) { toast("Không mở được"); } }
+                            else if (w == 1) {
+                                Intent si = new Intent(Intent.ACTION_SEND).setType(j.mime).putExtra(Intent.EXTRA_STREAM, j.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                startActivity(Intent.createChooser(si, "Chia sẻ"));
+                            } else dm.remove(j);
+                        }).show();
+                        return true;
+                    });
+                } else {
+                    row.setOnClickListener(v -> dm.remove(j));
+                }
+                list.addView(row);
+            }
+        };
+        fill.run();
+        dm.listener = () -> { if (dlg[0] != null && dlg[0].isShowing()) fill.run(); };
+        box.addView(limitedScroll(list, 65));
+        dlg[0] = sheet(box);
+        dlg[0].setOnDismissListener(d -> dm.listener = null);
     }
 
     static void closeQuietly(InputStream in) { new Thread(() -> { try { in.close(); } catch (Exception ignored) { } }).start(); }
