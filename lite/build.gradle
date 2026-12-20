@@ -1,7 +1,7 @@
 plugins { id 'com.android.application' }
 
 // Speed Browser Lite: bản nhẹ dùng WebView hệ thống (Google tự cập nhật bản vá qua CH Play)
-def liteVersionName = "3.0"
+def liteVersionName = "3.1"
 
 android {
     namespace 'com.tuan.luot'

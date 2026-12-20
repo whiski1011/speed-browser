@@ -316,11 +316,13 @@ public class MainActivity extends Activity {
 
     void initColors() {
         if (dark) {
-            cBg = 0xFF121316; cBar = 0xFF1C1D21; cText = 0xFFE6E7EA; cHint = 0xFF9AA0A8; cAccent = 0xFF6EA8FE;
-            cUrlBg = 0xFF2A2C31; cLine = 0xFF2F3137; cSheet = 0xFF1F2024; cSel = 0xFF2C3A52;
+            // Tông Lite: xanh ngọc đậm
+            cBg = 0xFF0C1413; cBar = 0xFF13201E; cText = 0xFFE3EEEC; cHint = 0xFF8FA6A2; cAccent = 0xFF2DD4BF;
+            cUrlBg = 0xFF1C2E2B; cLine = 0xFF22332F; cSheet = 0xFF15221F; cSel = 0xFF1B3D38;
         } else {
-            cBg = 0xFFFFFFFF; cBar = 0xFFF4F5F7; cText = 0xFF1F2329; cHint = 0xFF6B7280; cAccent = 0xFF2563EB;
-            cUrlBg = 0xFFE7E9EE; cLine = 0xFFE3E5E9; cSheet = 0xFFFFFFFF; cSel = 0xFFE3ECFD;
+            // Tông Lite: xanh bạc hà
+            cBg = 0xFFFFFFFF; cBar = 0xFFEEF8F5; cText = 0xFF17312D; cHint = 0xFF5F7A75; cAccent = 0xFF0D9488;
+            cUrlBg = 0xFFFFFFFF; cLine = 0xFFDDEDE8; cSheet = 0xFFFFFFFF; cSel = 0xFFD6F3EE;
         }
     }
 
@@ -345,6 +347,13 @@ public class MainActivity extends Activity {
         TypedValue tv = new TypedValue();
         getTheme().resolveAttribute(borderless ? android.R.attr.selectableItemBackgroundBorderless : android.R.attr.selectableItemBackground, tv, true);
         return getDrawable(tv.resourceId);
+    }
+
+    /** Ô địa chỉ dạng viên thuốc có viền xanh ngọc – nét riêng của bản Lite. */
+    GradientDrawable urlPill(boolean inc) {
+        GradientDrawable g = round(inc ? INC_URL : cUrlBg, 19);
+        g.setStroke(dp(1.2f), inc ? 0x55FFFFFF : (cAccent & 0x00FFFFFF) | (dark ? 0x66000000 : 0x55000000));
+        return g;
     }
 
     GradientDrawable round(int color, float radiusDp) {
@@ -391,7 +400,7 @@ public class MainActivity extends Activity {
         urlBox = new LinearLayout(this);
         urlBox.setOrientation(LinearLayout.HORIZONTAL);
         urlBox.setGravity(Gravity.CENTER_VERTICAL);
-        urlBox.setBackground(round(cUrlBg, 17));
+        urlBox.setBackground(urlPill(false));
         urlBox.setPadding(dp(6), 0, dp(2), 0);
 
         secIcon = new ImageView(this);
@@ -560,7 +569,7 @@ public class MainActivity extends Activity {
         topBar.setBackgroundColor(bar);
         bottomBar.setBackgroundColor(bar);
         findBar.setBackgroundColor(bar);
-        urlBox.setBackground(round(inc ? INC_URL : cUrlBg, 17));
+        urlBox.setBackground(urlPill(inc));
         urlEdit.setTextColor(txt);
         urlEdit.setHintTextColor(inc ? 0xFFB9B3CC : cHint);
         for (ImageView iv : tintIcons) iv.setColorFilter(txt);
