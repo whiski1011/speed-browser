@@ -1926,6 +1926,7 @@ public class MainActivity extends Activity {
         switchRow(list, "Lưu và tự điền mật khẩu", "Hỏi lưu khi bạn đăng nhập, tự điền lần sau (mã hóa trên máy)", "savePasswords", true, v -> applySettingsAll());
         clickRow(list, "Mật khẩu đã lưu", vault.count() + " tài khoản · cần vân tay / mã khóa để xem", this::showPasswords);
         clickRow(list, "Trang không bao giờ lưu", vault.nevers().size() + " trang", this::showNeverList);
+        clickRow(list, "Trang không hỏi chọn tài khoản", sp.getStringSet("noSelectPrompt", new HashSet<>()).size() + " trang", this::showNoSelectList);
 
         section(list, "Chặn quảng cáo & quyền riêng tư");
         switchRow(list, "Chặn pop-up & chuyển hướng quảng cáo", "Đóng tab quảng cáo tự bật, chặn trang tự chuyển sang quảng cáo, ẩn khung quảng cáo che màn hình", "popupGuard", true, v -> sendCfg());
@@ -2228,6 +2229,25 @@ public class MainActivity extends Activity {
 
     // ---------- Kho mật khẩu ----------
     Vault vault;
+    static final Set<String> selectDismissed = new HashSet<>();
+
+    static boolean p_isComplete(GeckoSession.PromptDelegate.BasePrompt p) { return p.isComplete(); }
+
+    void showNoSelectList() {
+        List<String> list = new ArrayList<>(sp.getStringSet("noSelectPrompt", new HashSet<>()));
+        if (list.isEmpty()) { toast("Chưa có trang nào"); return; }
+        java.util.Collections.sort(list);
+        boolean[] keep = new boolean[list.size()];
+        java.util.Arrays.fill(keep, true);
+        new AlertDialog.Builder(this).setTitle("Bỏ chọn để hỏi lại")
+                .setMultiChoiceItems(list.toArray(new String[0]), keep, (d, w, c) -> keep[w] = c)
+                .setPositiveButton("Lưu", (d, w) -> {
+                    Set<String> set = new HashSet<>();
+                    for (int i = 0; i < list.size(); i++) if (keep[i]) set.add(list.get(i));
+                    sp.edit().putStringSet("noSelectPrompt", set).apply();
+                })
+                .setNegativeButton("Hủy", null).show();
+    }
 
     final Autocomplete.StorageDelegate vaultDelegate = new Autocomplete.StorageDelegate() {
         @Override public GeckoResult<Autocomplete.LoginEntry[]> onLoginFetch(String domain) {
@@ -3078,16 +3098,33 @@ public class MainActivity extends Activity {
         @Override
         public GeckoResult<PromptResponse> onLoginSelect(GeckoSession s, AutocompleteRequest<Autocomplete.LoginSelectOption> req) {
             if (req.options == null || req.options.length == 0) return GeckoResult.fromValue(req.dismiss());
+            // đã đóng 1 lần (hoặc chọn "Không hỏi lại") cho trang này -> không hiện nữa
+            final String site = baseHost(hostOf(w.url));
+            if (selectDismissed.contains(site) || sp.getStringSet("noSelectPrompt", new HashSet<>()).contains(site))
+                return GeckoResult.fromValue(req.dismiss());
             GeckoResult<PromptResponse> r = new GeckoResult<>();
             String[] names = new String[req.options.length];
             for (int i = 0; i < names.length; i++) {
                 Autocomplete.LoginEntry e = req.options[i].value;
                 names[i] = TextUtils.isEmpty(e.username) ? "(không có tên) · " + baseHost(hostOf(e.origin)) : e.username;
             }
-            new AlertDialog.Builder(MainActivity.this).setTitle("Chọn tài khoản để đăng nhập")
-                    .setItems(names, (d, x) -> r.complete(req.confirm(req.options[x])))
-                    .setOnCancelListener(d -> r.complete(req.dismiss()))
-                    .show();
+            final boolean[] done = {false};
+            AlertDialog dlg = new AlertDialog.Builder(MainActivity.this).setTitle("Chọn tài khoản để đăng nhập")
+                    .setItems(names, (d, x) -> { done[0] = true; r.complete(req.confirm(req.options[x])); })
+                    .setNegativeButton("Đóng", null)
+                    .setNeutralButton("Không hỏi lại trang này", (d, x) -> {
+                        Set<String> set = new HashSet<>(sp.getStringSet("noSelectPrompt", new HashSet<>()));
+                        set.add(site);
+                        sp.edit().putStringSet("noSelectPrompt", set).apply();
+                        toast("Sẽ không hỏi chọn tài khoản ở " + site + " nữa");
+                    })
+                    .create();
+            dlg.setOnDismissListener(d -> {
+                if (done[0]) return;
+                selectDismissed.add(site);   // đóng rồi thì không hiện lại cho trang này
+                if (!p_isComplete(req)) r.complete(req.dismiss());
+            });
+            dlg.show();
             return r;
         }
 
