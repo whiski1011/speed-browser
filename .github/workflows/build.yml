@@ -4,7 +4,7 @@ name: Build & Release
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", "lite/**", ".github/workflows/lite.yml"]
   workflow_dispatch:
   schedule:
     - cron: "17 20 * * *"   # 03:17 sáng giờ Việt Nam

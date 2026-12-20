@@ -1,0 +1,3 @@
+-keep class com.tuan.luot.** { *; }
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
+-dontwarn androidx.**

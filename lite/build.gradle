@@ -1,0 +1,44 @@
+plugins { id 'com.android.application' }
+
+// Speed Browser Lite: bản nhẹ dùng WebView hệ thống (Google tự cập nhật bản vá qua CH Play)
+def liteVersionName = "3.0"
+
+android {
+    namespace 'com.tuan.luot'
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+    defaultConfig {
+        applicationId "com.tuan.luot.lite"
+        minSdk 26
+        targetSdk 34
+        versionCode 3000 + (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInteger()
+        versionName "${liteVersionName} Lite"
+        buildConfigField "String", "UPDATE_REPO", "\"whiski1011/speed-browser\""
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            def ks = System.getenv("SIGNING_KEYSTORE") ?: "${rootDir}/signing/release.jks"
+            storeFile file(ks)
+            storePassword System.getenv("SIGNING_PASSWORD")
+            keyAlias System.getenv("SIGNING_KEY_ALIAS") ?: "luot"
+            keyPassword System.getenv("SIGNING_PASSWORD")
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { checkReleaseBuilds false; abortOnError false }
+}
+
+dependencies {
+    implementation files("libs/androidx-webkit-1.12.1.jar")
+    compileOnly files("libs/annotation-1.8.0.jar")
+}
