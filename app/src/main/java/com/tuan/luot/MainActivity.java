@@ -158,6 +158,7 @@ public class MainActivity extends Activity {
         volatile boolean allowAds;
         Bitmap icon, thumb;
         long lastUsed;
+        String state; // GeckoSession.SessionState – giữ cả lịch sử Quay lại/Tiến tới
         int navCount;
     }
 
@@ -631,15 +632,17 @@ public class MainActivity extends Activity {
                 o.put("u", currentUrl(t));
                 o.put("t", t.title == null ? "" : t.title);
                 o.put("d", t.desktop);
+                String st = tabState(t);
+                if (st != null && st.length() < 400_000) o.put("s", st);
                 a.put(o);
             }
             sp.edit().putString("tabs", a.toString()).putInt("curTab", curIdx).apply();
         } catch (Exception ignored) { }
     }
 
-    void restoreTabs() {
+    void restoreTabs(String json, boolean switchCur) {
         try {
-            JSONArray a = new JSONArray(sp.getString("tabs", "[]"));
+            JSONArray a = new JSONArray(json);
             for (int i = 0; i < a.length(); i++) {
                 JSONObject o = a.getJSONObject(i);
                 Tab t = new Tab();
@@ -647,11 +650,118 @@ public class MainActivity extends Activity {
                 if (t.url.isEmpty()) t.url = HOME;
                 t.title = o.optString("t", "");
                 t.desktop = o.optBoolean("d", false);
+                String st = o.optString("s", "");
+                if (!st.isEmpty()) t.state = st;
                 tabs.add(t);
             }
             int c = sp.getInt("curTab", tabs.size() - 1);
-            if (!tabs.isEmpty()) switchTo(tabs.get(Math.max(0, Math.min(c, tabs.size() - 1))));
+            if (switchCur && !tabs.isEmpty()) switchTo(tabs.get(Math.max(0, Math.min(c, tabs.size() - 1))));
         } catch (Exception ignored) { }
+    }
+
+    // ======================================================================
+    // Khi mở trình duyệt: tiếp tục / trang chủ / trang cụ thể
+    // ======================================================================
+
+    static final String[] STARTUP_NAMES = {"Tiếp tục từ trang đang xem", "Mở trang chủ", "Mở một trang cụ thể"};
+
+    final Runnable saveRun = this::saveTabs;
+
+    /** Lưu tab sau mỗi lần chuyển trang, để app bị hệ thống đóng khi chạy nền lâu vẫn không mất trang. */
+    void scheduleSave() {
+        ui.removeCallbacks(saveRun);
+        ui.postDelayed(saveRun, 1500);
+    }
+
+    String startupLabel() {
+        int m = sp.getInt("startup", 0);
+        if (m == 2) {
+            String u = sp.getString("startUrl", "");
+            return u.isEmpty() ? STARTUP_NAMES[0] : "Mở trang: " + u;
+        }
+        return STARTUP_NAMES[Math.min(Math.max(m, 0), 2)];
+    }
+
+    /** Mở trang theo tùy chọn khi khởi động (các tab cũ vẫn được giữ trong danh sách tab). */
+    void applyStartup() {
+        int m = sp.getInt("startup", 0);
+        if (m == 1) {
+            Tab h = null;
+            for (Tab t : tabs) if (!t.incognito && isHome(t.url == null ? HOME : t.url)) h = t;
+            if (h != null) switchTo(h); else newTab(null, false, true);
+        } else if (m == 2) {
+            String u = sp.getString("startUrl", "");
+            if (u.isEmpty()) return;
+            for (Tab t : tabs) if (!t.incognito && u.equals(t.url)) { switchTo(t); return; }
+            newTab(u, false, true);
+        }
+    }
+
+    void pickStartup(TextView label) {
+        new AlertDialog.Builder(this).setTitle("Khi mở trình duyệt")
+                .setSingleChoiceItems(STARTUP_NAMES, Math.min(sp.getInt("startup", 0), 2), (d, w) -> {
+                    d.dismiss();
+                    if (w < 2) {
+                        sp.edit().putInt("startup", w).apply();
+                        label.setText(startupLabel());
+                        return;
+                    }
+                    EditText e = new EditText(this);
+                    e.setSingleLine(true);
+                    e.setHint("Ví dụ: vnexpress.net");
+                    String old = sp.getString("startUrl", "");
+                    if (old.isEmpty() && cur != null && currentUrl(cur).startsWith("http")) old = currentUrl(cur);
+                    e.setText(old);
+                    e.selectAll();
+                    FrameLayout f = new FrameLayout(this);
+                    f.setPadding(dp(20), dp(8), dp(20), 0);
+                    f.addView(e);
+                    new AlertDialog.Builder(this).setTitle("Trang mở khi khởi động").setView(f)
+                            .setPositiveButton("Lưu", (x, y) -> {
+                                String v = e.getText().toString().trim();
+                                if (v.isEmpty()) { toast("Chưa nhập địa chỉ"); return; }
+                                sp.edit().putInt("startup", 2).putString("startUrl", toUrl(v)).apply();
+                                label.setText(startupLabel());
+                            })
+                            .setNegativeButton("Hủy", null).show();
+                }).show();
+    }
+
+    /** Sau sự cố: hỏi khôi phục các tab cũ thay vì xóa mất. */
+    void offerCrashRestore(String backup) {
+        int n;
+        try { n = new JSONArray(backup).length(); } catch (Exception e) { n = 0; }
+        if (n == 0) return;
+        final int fn = n;
+        ui.postDelayed(() -> new AlertDialog.Builder(this)
+                .setTitle("Trình duyệt vừa gặp sự cố")
+                .setMessage("Khôi phục " + fn + " tab đang mở trước đó?")
+                .setPositiveButton("Khôi phục", (d, w) -> {
+                    Tab before = cur;
+                    restoreTabs(backup, false);
+                    if (before != null && isHome(currentUrl(before)) && tabs.size() > 1) {
+                        int c = sp.getInt("curTab", 0);
+                        tabs.remove(before);
+                        destroyWv(before);
+                        cur = null;
+                        switchTo(tabs.get(Math.max(0, Math.min(c, tabs.size() - 1))));
+                    } else updateUi();
+                    saveTabs();
+                })
+                .setNegativeButton("Bỏ qua", null).show(), 400);
+    }
+
+    String tabState(Tab t) { return t.state; }
+
+    void restoreOrLoad(Tab t) {
+        if (t.state != null) {
+            try {
+                GeckoSession.SessionState st = GeckoSession.SessionState.fromString(t.state);
+                if (st != null) { t.wv.s.restoreState(st); return; }
+            } catch (Exception ignored) { }
+            t.state = null;
+        }
+        t.wv.loadUrl(t.url == null ? homeUrl() : t.url);
     }
 
     boolean handleIntent(Intent i) {
@@ -1874,6 +1984,8 @@ public class MainActivity extends Activity {
                     })
                     .setNegativeButton("Hủy", null).show();
         });
+        TextView[] startV = new TextView[1];
+        startV[0] = clickRow(list, "Khi mở trình duyệt", startupLabel(), () -> pickStartup(startV[0]));
         switchRow(list, "Thanh địa chỉ ở dưới", "Đặt thanh địa chỉ gần ngón tay như trên iPhone", "urlBottom", false, v -> { clearUrlFocus(); applyBarPosition(); });
         switchRow(list, "Mở trang ở bản máy tính", "Áp dụng cho tab mới", "desktopDefault", false, null);
 
@@ -2062,10 +2174,14 @@ public class MainActivity extends Activity {
         createChannels();
         if (sp.getBoolean("safeModeNext", false)) {
             // vừa gặp sự cố: mở trang chủ sạch, không khôi phục tab cũ (có thể chính tab đó gây lỗi)
+            // vừa gặp sự cố: mở trang chủ sạch trước (tab cũ có thể là nguyên nhân), rồi hỏi khôi phục
+            String backup = sp.getString("tabs", "[]");
             sp.edit().putBoolean("safeModeNext", false).putString("tabs", "[]").apply();
-            toast("Đã mở ở chế độ an toàn sau sự cố");
-        } else restoreTabs();
-        if (!handleIntent(getIntent()) && tabs.isEmpty()) newTab(null, false, true);
+            offerCrashRestore(backup);
+        } else restoreTabs(sp.getString("tabs", "[]"), b != null || sp.getInt("startup", 0) == 0);
+        boolean opened = handleIntent(getIntent());
+        if (!opened && b == null) applyStartup();
+        if (tabs.isEmpty()) newTab(null, false, true);
         if (cur == null && !tabs.isEmpty()) switchTo(tabs.get(tabs.size() - 1));
         if (System.currentTimeMillis() - sp.getLong("lastUpdateCheck", 0) > 20 * 3600_000L) ui.postDelayed(() -> checkUpdate(false), 6000);
         if (Build.VERSION.SDK_INT >= 33 && !sp.getBoolean("askedNotif", false)
@@ -2603,7 +2719,7 @@ public class MainActivity extends Activity {
     Web ensureWv(Tab t) {
         if (t.wv == null) {
             createWebView(t, true);
-            t.wv.loadUrl(t.url == null ? homeUrl() : t.url);
+            restoreOrLoad(t);
         }
         return t.wv;
     }
@@ -2755,6 +2871,12 @@ public class MainActivity extends Activity {
             w.loading = true;
             if (!url.startsWith("data:")) t.blocked.set(0);
             if (t == cur) { progress.setVisibility(View.VISIBLE); updateUi(); }
+        }
+
+        @Override public void onSessionStateChange(GeckoSession s, GeckoSession.SessionState st) {
+            if (t.incognito || t.wv != w || st == null) return;
+            t.state = st.toString();
+            scheduleSave();
         }
 
         @Override public void onPageStop(GeckoSession s, boolean ok) {
