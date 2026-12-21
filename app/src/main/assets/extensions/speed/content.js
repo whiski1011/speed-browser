@@ -129,6 +129,7 @@
   if (port) {
     port.onMessage.addListener(m => {
       if (m && m.cmd === "reader") port.postMessage({ t: "reader", data: reader() });
+      if (m && m.cmd === "video" && typeof m.c === "string") window.postMessage("__speedVid:" + m.c, "*");
     });
   }
   browser.runtime.onMessage.addListener(m => {

@@ -764,6 +764,227 @@ public class MainActivity extends Activity {
         t.wv.loadUrl(t.url == null ? homeUrl() : t.url);
     }
 
+    // ======================================================================
+    // Xem video & phim: cử chỉ, tốc độ, xoay theo video, cửa sổ nổi (PiP)
+    // ======================================================================
+
+    static final String PIP_ACTION = "com.tuan.luot.PIP_CONTROL";
+    static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 3f};
+    VideoGestures vg;
+    boolean videoPlaying, pipMode;
+    float vidAspect = 16f / 9f;
+    long pipExitAt;
+    android.content.BroadcastReceiver pipReceiver;
+
+    final VideoGestures.Host vgHost = new VideoGestures.Host() {
+        @Override public void videoCmd(String json) { sendVideoCmd(json); }
+        @Override public void cancelPageTouch() { cancelTouch(); }
+        @Override public void enterPip() { startPip(); }
+        @Override public void rotate() {
+            int o = getRequestedOrientation();
+            boolean land = o == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE || o == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    || o == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+            setRequestedOrientation(land ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        }
+        @Override public void pickSpeed() {
+            String[] names = new String[SPEEDS.length];
+            int sel = 2;
+            for (int i = 0; i < SPEEDS.length; i++) {
+                names[i] = VideoGestures.fmtRate(SPEEDS[i]) + (SPEEDS[i] == 1f ? "  (bình thường)" : "");
+                if (vg != null && SPEEDS[i] == vg.rate) sel = i;
+            }
+            new AlertDialog.Builder(MainActivity.this).setTitle("Tốc độ phát")
+                    .setSingleChoiceItems(names, sel, (d, w) -> { d.dismiss(); if (vg != null) vg.setRate(SPEEDS[w]); })
+                    .show();
+        }
+    };
+
+    void cancelTouch() {
+        long now = android.os.SystemClock.uptimeMillis();
+        android.view.MotionEvent c = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_CANCEL, 0, 0, 0);
+        super.dispatchTouchEvent(c);
+        c.recycle();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        if (vg != null && vg.active && !pipMode) {
+            try { if (vg.onTouch(e)) return true; } catch (Exception ignored) { }
+        }
+        return super.dispatchTouchEvent(e);
+    }
+
+    void startVideoMode() {
+        if (vg == null) vg = new VideoGestures(this, vgHost, sp, root);
+        vg.start();
+        applyVideoOrientation();
+        registerPipReceiver();
+        updatePip();
+    }
+
+    void stopVideoMode() {
+        if (vg != null) vg.stop();
+        vidAspect = 16f / 9f;
+        updatePip();
+        updateKeepOn();
+    }
+
+    void applyVideoOrientation() {
+        if (!inFullscreen) return;
+        boolean portrait = sp.getBoolean("vidAutoRotate", true) && vidAspect < 0.95f;
+        setRequestedOrientation(portrait ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+
+    /** Kích thước video (khi vào toàn màn hình): xoay đúng chiều và chỉnh tỉ lệ cửa sổ nổi. */
+    void onVideoSize(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        vidAspect = w / (float) h;
+        applyVideoOrientation();
+        updatePip();
+    }
+
+    void onVideoPlaying(boolean on) {
+        if (videoPlaying == on) return;
+        videoPlaying = on;
+        updateKeepOn();
+        updatePip();
+    }
+
+    void updateKeepOn() {
+        if (inFullscreen || (videoPlaying && sp.getBoolean("keepOnVideo", true)))
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    boolean pipSupported() {
+        return Build.VERSION.SDK_INT >= 26 && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    android.app.PictureInPictureParams pipParams() {
+        float r = Math.max(1f / 2.3f, Math.min(2.3f, vidAspect));
+        android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder()
+                .setAspectRatio(new android.util.Rational(Math.round(r * 1000), 1000));
+        List<android.app.RemoteAction> acts = new ArrayList<>();
+        acts.add(pipAction(android.R.drawable.ic_media_rew, "Lùi", "back", 1));
+        acts.add(videoPlaying ? pipAction(android.R.drawable.ic_media_pause, "Tạm dừng", "toggle", 2)
+                : pipAction(android.R.drawable.ic_media_play, "Phát", "toggle", 2));
+        acts.add(pipAction(android.R.drawable.ic_media_ff, "Tới", "fwd", 3));
+        b.setActions(acts);
+        if (Build.VERSION.SDK_INT >= 31) {
+            b.setAutoEnterEnabled(inFullscreen && sp.getBoolean("autoPip", true));
+            b.setSeamlessResizeEnabled(true);
+        }
+        return b.build();
+    }
+
+    android.app.RemoteAction pipAction(int icon, String title, String op, int code) {
+        Intent i = new Intent(PIP_ACTION).setPackage(getPackageName()).putExtra("op", op);
+        android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(this, code, i,
+                android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+        return new android.app.RemoteAction(Icon.createWithResource("android", icon), title, title, pi);
+    }
+
+    void registerPipReceiver() {
+        if (pipReceiver != null || Build.VERSION.SDK_INT < 26) return;
+        pipReceiver = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                String op = i.getStringExtra("op");
+                int step = sp.getInt("seekStep", 10);
+                if ("toggle".equals(op)) { sendVideoCmd("{\"op\":\"toggle\"}"); onVideoPlaying(!videoPlaying); }
+                else if ("back".equals(op)) sendVideoCmd("{\"op\":\"seek\",\"d\":" + (-step) + "}");
+                else if ("fwd".equals(op)) sendVideoCmd("{\"op\":\"seek\",\"d\":" + step + "}");
+            }
+        };
+        android.content.IntentFilter f = new android.content.IntentFilter(PIP_ACTION);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(pipReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(pipReceiver, f);
+    }
+
+    void updatePip() {
+        if (!pipSupported()) return;
+        try { setPictureInPictureParams(pipParams()); } catch (Exception ignored) { }
+    }
+
+    void startPip() {
+        if (!pipSupported()) { toast("Máy không hỗ trợ cửa sổ nổi (PiP)"); return; }
+        if (!inFullscreen) { toast("Bấm nút toàn màn hình của video trước"); return; }
+        try { enterPictureInPictureMode(pipParams()); }
+        catch (Exception e) { toast("Hãy bật quyền “Hình trong hình” cho Speed Browser trong Cài đặt"); }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // Android 8–11: tự thu nhỏ video khi về màn hình chính (Android 12+ dùng setAutoEnterEnabled)
+        if (Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31 && inFullscreen && videoPlaying
+                && sp.getBoolean("autoPip", true) && pipSupported()) {
+            try { enterPictureInPictureMode(pipParams()); } catch (Exception ignored) { }
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean pip, Configuration c) {
+        super.onPictureInPictureModeChanged(pip, c);
+        pipMode = pip;
+        if (vg != null) vg.setPip(pip);
+        if (!pip) pipExitAt = android.os.SystemClock.uptimeMillis();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // người dùng đóng cửa sổ nổi: dừng video thay vì phát tiếp không nhìn thấy
+        if (android.os.SystemClock.uptimeMillis() - pipExitAt < 1500 && !isChangingConfigurations()) {
+            sendVideoCmd("{\"op\":\"pause\"}");
+            pipExitAt = 0;
+        }
+    }
+
+    void videoSettings(LinearLayout list) {
+        section(list, "Xem video & phim");
+        switchRow(list, "Cử chỉ khi xem toàn màn hình",
+                "Vuốt trái: độ sáng · vuốt phải: âm lượng · vuốt ngang: tua · chạm 2 lần hai bên: tua nhanh · giữ: xem nhanh 2×",
+                "vidGestures", true, null);
+        final String[] steps = {"5 giây", "10 giây", "15 giây", "30 giây"};
+        final int[] stepV = {5, 10, 15, 30};
+        TextView[] stepT = new TextView[1];
+        int cs = sp.getInt("seekStep", 10);
+        int ci = cs <= 5 ? 0 : cs <= 10 ? 1 : cs <= 15 ? 2 : 3;
+        stepT[0] = clickRow(list, "Bước tua khi chạm 2 lần", steps[ci], () ->
+                new AlertDialog.Builder(this).setTitle("Bước tua")
+                        .setSingleChoiceItems(steps, ci, (d, w) -> { sp.edit().putInt("seekStep", stepV[w]).apply(); stepT[0].setText(steps[w]); d.dismiss(); })
+                        .show());
+        TextView[] fitT = new TextView[1];
+        int cf = Math.min(Math.max(sp.getInt("vidFit", 0), 0), 2);
+        fitT[0] = clickRow(list, "Kiểu hiển thị khi toàn màn hình", VideoGestures.FIT_NAMES[cf], () ->
+                new AlertDialog.Builder(this).setTitle("Kiểu hiển thị video")
+                        .setSingleChoiceItems(VideoGestures.FIT_NAMES, cf, (d, w) -> { sp.edit().putInt("vidFit", w).apply(); fitT[0].setText(VideoGestures.FIT_NAMES[w]); d.dismiss(); })
+                        .show());
+        switchRow(list, "Tự xoay theo video", "Phim ngang tự xoay ngang, video dọc (Shorts, TikTok) giữ dọc", "vidAutoRotate", true, null);
+        if (pipSupported())
+            switchRow(list, "Cửa sổ nổi khi rời app", "Đang xem toàn màn hình mà về màn hình chính thì video thu nhỏ và phát tiếp", "autoPip", true, v -> updatePip());
+        switchRow(list, "Giữ màn hình sáng khi phát video", "Không tắt màn hình giữa chừng khi đang xem", "keepOnVideo", true, v -> updateKeepOn());
+    }
+
+    void sendVideoCmd(String json) {
+        try { if (cur != null && cur.wv != null && cur.wv.port != null) cur.wv.port.postMessage(new JSONObject().put("cmd", "video").put("c", json)); }
+        catch (Exception ignored) { }
+    }
+
+    /** Nhận trạng thái phát / kích thước video từ lõi Gecko. */
+    final class MediaDelegate implements org.mozilla.geckoview.MediaSession.Delegate {
+        final Tab t;
+        MediaDelegate(Tab t) { this.t = t; }
+        @Override public void onPlay(GeckoSession s, org.mozilla.geckoview.MediaSession m) { if (t == cur) onVideoPlaying(true); }
+        @Override public void onPause(GeckoSession s, org.mozilla.geckoview.MediaSession m) { if (t == cur) onVideoPlaying(false); }
+        @Override public void onStop(GeckoSession s, org.mozilla.geckoview.MediaSession m) { if (t == cur) onVideoPlaying(false); }
+        @Override public void onDeactivated(GeckoSession s, org.mozilla.geckoview.MediaSession m) { if (t == cur) onVideoPlaying(false); }
+        @Override public void onFullscreen(GeckoSession s, org.mozilla.geckoview.MediaSession m, boolean on,
+                                           org.mozilla.geckoview.MediaSession.ElementMetadata meta) {
+            if (t == cur && on && meta != null) onVideoSize((int) meta.width, (int) meta.height);
+        }
+    }
+
     boolean handleIntent(Intent i) {
         if (i == null) return false;
         String a = i.getAction();
@@ -2062,6 +2283,8 @@ public class MainActivity extends Activity {
         switchRow(list, "Lưu lịch sử duyệt web", null, "saveHistory", true, null);
         clickRow(list, "Xóa dữ liệu duyệt web", "Lịch sử, bộ nhớ đệm, cookie…", this::showClearData);
 
+        videoSettings(list);
+
         section(list, "Tải xuống");
         switchRow(list, "Tăng tốc tải xuống", "Chia tệp thành nhiều phần tải song song (máy chủ hỗ trợ mới dùng được)", "dlAccel", true, null);
         final String[] th = {"2 luồng", "4 luồng (khuyên dùng)", "6 luồng", "8 luồng"};
@@ -2647,7 +2870,7 @@ public class MainActivity extends Activity {
         super.onPause();
         saveTabs();
         sp.edit().putLong("blockedTotal", blockedTotal.get()).apply();
-        if (cur != null && cur.wv != null) cur.wv.onPause();
+        if (cur != null && cur.wv != null && !(Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode())) cur.wv.onPause();
     }
 
     @Override
@@ -2658,6 +2881,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (pipReceiver != null) { try { unregisterReceiver(pipReceiver); } catch (Exception ignored) { } pipReceiver = null; }
         if (updateReceiver != null) { try { unregisterReceiver(updateReceiver); } catch (Exception ignored) { } updateReceiver = null; }
         try { geckoView.releaseSession(); } catch (Exception ignored) { }
         for (Tab t : tabs) destroyWv(t);
@@ -2761,6 +2985,7 @@ public class MainActivity extends Activity {
         s.setPermissionDelegate(d);
         s.setPromptDelegate(d);
         s.setHistoryDelegate(d);
+        s.setMediaSessionDelegate(new MediaDelegate(t));
         s.setSelectionActionDelegate(new BasicSelectionActionDelegate(this));
         if (open) s.open(runtime);
         attachShield(t);
@@ -2911,6 +3136,7 @@ public class MainActivity extends Activity {
         @Override public void onFullScreen(GeckoSession s, boolean full) { if (t == cur) setFullscreen(full); }
 
         @Override public void onContextMenu(GeckoSession s, int x, int y, GeckoSession.ContentDelegate.ContextElement el) {
+            if (inFullscreen) return; // giữ để xem nhanh 2× khi xem phim, không hiện menu
             String link = el.linkUri;
             String img = el.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE ? el.srcUri : null;
             if ((el.type == GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO || el.type == GeckoSession.ContentDelegate.ContextElement.TYPE_AUDIO)
@@ -3363,6 +3589,7 @@ public class MainActivity extends Activity {
             }
             root.setBackgroundColor(Color.BLACK);
             root.requestApplyInsets();
+            startVideoMode();
         } else {
             topBar.setVisibility(View.VISIBLE);
             bottomBar.setVisibility(View.VISIBLE);
@@ -3373,6 +3600,7 @@ public class MainActivity extends Activity {
                 getWindow().getDecorView().getWindowInsetsController().show(WindowInsets.Type.systemBars());
             applyBarColors();
             root.requestApplyInsets();
+            stopVideoMode();
         }
     }
 
