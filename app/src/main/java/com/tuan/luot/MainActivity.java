@@ -2145,9 +2145,10 @@ public class MainActivity extends Activity {
         } else if (!host.isEmpty() && !isHome(u)) {
             b.setPositiveButton(cur.allowAds ? "Chặn lại trên trang này" : "Tắt chặn trên trang này", (d, w) -> {
                 Set<String> s = new HashSet<>(sp.getStringSet("allow", new HashSet<>()));
-                if (cur.allowAds) s.remove(host); else s.add(host);
+                boolean allow = !cur.allowAds;
+                if (allow) s.add(host); else s.remove(host);
                 sp.edit().putStringSet("allow", s).apply(); sendCfg();
-                if (cur.wv != null) cur.wv.reload();
+                setTrackingException(u, allow, () -> { if (cur.wv != null) cur.wv.reload(); });
             });
         }
         b.setNeutralButton("Cài đặt", (d, w) -> showSettings());
@@ -2450,8 +2451,27 @@ public class MainActivity extends Activity {
     }
 
     static int trackingCategories(boolean strict) {
+        // Tiêu chuẩn: không chặn tải theo danh sách "quảng cáo/phân tích" của Disconnect — danh sách này gồm cả CDN
+        // của các nền tảng web Việt Nam (vd. bizweb.dktcdn.net của Sapo chứa toàn bộ CSS/ảnh của shop), làm trang vỡ giao diện.
+        // Quảng cáo đã do bộ chặn riêng của Speed Browser lo; cookie bên thứ ba vẫn được cô lập theo từng trang.
         return strict ? ContentBlocking.AntiTracking.STRICT
-                : ContentBlocking.AntiTracking.DEFAULT | ContentBlocking.AntiTracking.CRYPTOMINING | ContentBlocking.AntiTracking.FINGERPRINTING;
+                : ContentBlocking.AntiTracking.CRYPTOMINING | ContentBlocking.AntiTracking.FINGERPRINTING;
+    }
+
+    /** Ngoại lệ chống theo dõi của lõi Gecko cho một trang (khi người dùng tắt chặn trên trang đó). */
+    void setTrackingException(String url, boolean allow, Runnable done) {
+        try {
+            runtime.getStorageController().getPermissions(url).accept(list -> {
+                if (list != null) for (GeckoSession.PermissionDelegate.ContentPermission p : list) {
+                    if (p.permission == GeckoSession.PermissionDelegate.PERMISSION_TRACKING) {
+                        runtime.getStorageController().setPermission(p, allow
+                                ? GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                                : GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
+                    }
+                }
+                ui.post(done);
+            }, e -> ui.post(done));
+        } catch (Exception e) { done.run(); }
     }
 
     int cookieBehavior() {
