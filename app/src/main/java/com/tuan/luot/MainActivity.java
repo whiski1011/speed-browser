@@ -159,6 +159,7 @@ public class MainActivity extends Activity {
         Bitmap icon, thumb;
         long lastUsed;
         String state; // GeckoSession.SessionState – giữ cả lịch sử Quay lại/Tiến tới
+        boolean restoring; // đang khôi phục: bỏ qua about:blank tạm thời của phiên mới
         int navCount;
     }
 
@@ -753,15 +754,77 @@ public class MainActivity extends Activity {
 
     String tabState(Tab t) { return t.state; }
 
+    // ----- Ảnh chụp trang đang xem: mở lại app thấy ngay trang cũ trong lúc trang tải lại -----
+    ImageView snapView;
+    boolean activityResumed;
+
+    java.io.File snapFile() { return new java.io.File(getFilesDir(), "last_page.jpg"); }
+
+    void captureSnapshot() {
+        final Tab t = cur;
+        if (t == null || t.incognito || t.wv == null || geckoView == null || inFullscreen) return;
+        final String u = currentUrl(t);
+        if (isBlank(u) || isHome(u)) { sp.edit().remove("snapUrl").apply(); return; }
+        try {
+            geckoView.capturePixels().accept(bmp -> {
+                if (bmp == null) return;
+                new Thread(() -> {
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(snapFile())) {
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out);
+                        sp.edit().putString("snapUrl", u).apply();
+                    } catch (Exception ignored) { }
+                }, "snap").start();
+            }, e -> { });
+        } catch (Exception ignored) { }
+    }
+
+    void showSnapshot() {
+        if (cur == null || cur.incognito) return;
+        String u = sp.getString("snapUrl", null);
+        if (u == null || !u.equals(currentUrl(cur)) || !snapFile().exists()) return;
+        try {
+            Bitmap b = android.graphics.BitmapFactory.decodeFile(snapFile().getPath());
+            if (b == null) return;
+            snapView = new ImageView(this);
+            snapView.setImageBitmap(b);
+            snapView.setScaleType(ImageView.ScaleType.FIT_START);
+            snapView.setBackgroundColor(Color.WHITE);
+            webHolder.addView(snapView, new FrameLayout.LayoutParams(-1, -1));
+            ui.postDelayed(this::hideSnapshot, 12000);
+        } catch (Throwable ignored) { }
+    }
+
+    void hideSnapshot() {
+        final ImageView v = snapView;
+        if (v == null) return;
+        snapView = null;
+        v.animate().alpha(0f).setDuration(180).withEndAction(() -> webHolder.removeView(v)).start();
+    }
+
+    static boolean isBlank(String u) { return u == null || u.isEmpty() || u.startsWith("about:blank"); }
+
+    /** Trạng thái không dùng được: rỗng, hoặc trang đang xem là about:blank. */
+    static boolean isBlankState(GeckoSession.SessionState st) {
+        try {
+            if (st.size() == 0) return true;
+            int i = Math.max(0, Math.min(st.getCurrentIndex(), st.size() - 1));
+            return isBlank(st.get(i).getUri());
+        } catch (Exception e) { return true; }
+    }
+
     void restoreOrLoad(Tab t) {
         if (t.state != null) {
             try {
                 GeckoSession.SessionState st = GeckoSession.SessionState.fromString(t.state);
-                if (st != null) { t.wv.s.restoreState(st); return; }
+                if (st != null && !isBlankState(st)) {
+                    t.restoring = true;
+                    t.wv.s.restoreState(st);
+                    return;
+                }
             } catch (Exception ignored) { }
             t.state = null;
         }
-        t.wv.loadUrl(t.url == null ? homeUrl() : t.url);
+        t.wv.loadUrl(t.url == null || isBlank(t.url) ? homeUrl() : t.url);
     }
 
     // ======================================================================
@@ -2407,6 +2470,7 @@ public class MainActivity extends Activity {
         if (!opened && b == null) applyStartup();
         if (tabs.isEmpty()) newTab(null, false, true);
         if (cur == null && !tabs.isEmpty()) switchTo(tabs.get(tabs.size() - 1));
+        if (!opened) showSnapshot();
         if (System.currentTimeMillis() - sp.getLong("lastUpdateCheck", 0) > 20 * 3600_000L) ui.postDelayed(() -> checkUpdate(false), 6000);
         if (Build.VERSION.SDK_INT >= 33 && !sp.getBoolean("askedNotif", false)
                 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
@@ -2888,14 +2952,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        captureSnapshot();
         saveTabs();
         sp.edit().putLong("blockedTotal", blockedTotal.get()).apply();
-        if (cur != null && cur.wv != null && !(Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode())) cur.wv.onPause();
+        activityResumed = false;
+        if (cur != null && cur.wv != null && !(Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode())) {
+            // chờ chụp ảnh trang xong rồi mới tạm dừng phiên
+            final Web pw = cur.wv;
+            ui.postDelayed(() -> { if (!activityResumed) pw.onPause(); }, 500);
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         if (cur != null && cur.wv != null) cur.wv.onResume();
     }
 
@@ -2932,6 +3003,7 @@ public class MainActivity extends Activity {
     // ======================================================================
 
     void switchTo(Tab t) {
+        if (snapView != null && t != cur) hideSnapshot();
         if (t == null) return;
         if (cur != null && cur != t && cur.wv != null) {
             captureThumb(cur);
@@ -3058,6 +3130,8 @@ public class MainActivity extends Activity {
         @Override
         public void onLocationChange(GeckoSession s, String url, List<GeckoSession.PermissionDelegate.ContentPermission> perms, Boolean gesture) {
             String u = mapUrl(url);
+            if (isBlank(u) && t.url != null && !isBlank(t.url) && (t.restoring || !w.canBack)) return; // phiên mới chưa tải xong
+            if (!isBlank(u)) t.restoring = false;
             w.url = u;
             t.url = u;
             t.pageHost = baseHost(hostOf(u));
@@ -3119,13 +3193,17 @@ public class MainActivity extends Activity {
         }
 
         @Override public void onSessionStateChange(GeckoSession s, GeckoSession.SessionState st) {
-            if (t.incognito || t.wv != w || st == null) return;
+            if (t.incognito || t.wv != w || st == null || t.restoring || isBlankState(st)) return;
             t.state = st.toString();
             scheduleSave();
         }
 
+        @Override public void onFirstContentfulPaint(GeckoSession s) { if (t == cur) hideSnapshot(); }
+
         @Override public void onPageStop(GeckoSession s, boolean ok) {
             w.loading = false;
+            t.restoring = false;
+            if (t == cur) ui.postDelayed(MainActivity.this::hideSnapshot, 300);
             t.navCount++;
             if (t == cur) { progress.setVisibility(View.GONE); updateUi(); }
             fetchIcon(t);
