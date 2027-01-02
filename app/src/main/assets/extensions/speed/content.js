@@ -126,10 +126,31 @@
     return { t: document.title, h: o, n: n, u: location.href };
   }
 
+  // Dịch trang bằng Google Dịch ngay trên trang (script chạy trong trang), rồi báo kết quả cho trình duyệt
+  function translatedNow() { return /\btranslated-(ltr|rtl)\b/.test(document.documentElement.className); }
+  function translatePage(code) {
+    try {
+      const s = document.createElement("script");
+      s.textContent = code;
+      (document.head || document.documentElement).appendChild(s);
+      s.remove();
+    } catch (e) { }
+    let n = 0;
+    const iv = setInterval(() => {
+      const ok = translatedNow();
+      if (ok || ++n >= 24) { clearInterval(iv); if (port) port.postMessage({ t: "translated", ok: ok }); }
+    }, 500);
+  }
+  function reportLang() { if (port) port.postMessage({ t: "lang", lang: document.documentElement.lang || "", tr: translatedNow() }); }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", reportLang, { once: true });
+  else reportLang();
+
   if (port) {
     port.onMessage.addListener(m => {
       if (m && m.cmd === "reader") port.postMessage({ t: "reader", data: reader() });
       if (m && m.cmd === "video" && typeof m.c === "string") window.postMessage("__speedVid:" + m.c, "*");
+      if (m && m.cmd === "translate" && typeof m.code === "string") translatePage(m.code);
+      if (m && m.cmd === "lang") port.postMessage({ t: "lang", lang: document.documentElement.lang || "", tr: translatedNow() });
     });
   }
   browser.runtime.onMessage.addListener(m => {

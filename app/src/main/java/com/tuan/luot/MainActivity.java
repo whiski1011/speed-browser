@@ -151,6 +151,7 @@ public class MainActivity extends Activity {
     static final class Tab {
         Web wv;
         String url, title = "";
+        String trLang, trHost, trOrig; // đang dịch sang ngôn ngữ nào, trên trang web nào
         boolean incognito, desktop, popup, external, popupFresh;
         String lastLoadUri;
         final AtomicInteger blocked = new AtomicInteger();
@@ -1048,6 +1049,278 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ======================================================================
+    // Dịch trang (Google Dịch): dịch ngay trên trang, dự phòng qua trang Google Dịch
+    // ======================================================================
+
+    static final String[][] TR_LANGS = {
+            {"vi", "Tiếng Việt"}, {"en", "Tiếng Anh"}, {"zh-CN", "Tiếng Trung (giản thể)"}, {"zh-TW", "Tiếng Trung (phồn thể)"},
+            {"ja", "Tiếng Nhật"}, {"ko", "Tiếng Hàn"}, {"th", "Tiếng Thái"}, {"fr", "Tiếng Pháp"}, {"de", "Tiếng Đức"},
+            {"ru", "Tiếng Nga"}, {"es", "Tiếng Tây Ban Nha"}, {"pt", "Tiếng Bồ Đào Nha"}, {"it", "Tiếng Ý"},
+            {"id", "Tiếng Indonesia"}, {"ms", "Tiếng Mã Lai"}, {"lo", "Tiếng Lào"}, {"km", "Tiếng Khmer"},
+            {"ar", "Tiếng Ả Rập"}, {"hi", "Tiếng Hindi"}, {"tr", "Tiếng Thổ Nhĩ Kỳ"}, {"nl", "Tiếng Hà Lan"}, {"pl", "Tiếng Ba Lan"}};
+
+    View trBar;
+    String trJsCache;
+
+    static String trPrimary(String l) {
+        if (l == null) return "";
+        String[] p = l.trim().toLowerCase(Locale.ROOT).split("[-_]");
+        return p.length > 0 ? p[0] : "";
+    }
+
+    static String langName(String code) {
+        for (String[] l : TR_LANGS) if (l[0].equalsIgnoreCase(code)) return l[1];
+        String p = trPrimary(code);
+        for (String[] l : TR_LANGS) if (trPrimary(l[0]).equals(p)) return p.equals("zh") ? "Tiếng Trung" : l[1];
+        try {
+            String n = new Locale(p).getDisplayLanguage(new Locale("vi"));
+            if (n != null && !n.isEmpty() && !n.equalsIgnoreCase(p)) return n.substring(0, 1).toUpperCase(Locale.ROOT) + n.substring(1);
+        } catch (Exception ignored) { }
+        return code.toUpperCase(Locale.ROOT);
+    }
+
+    String trTarget() { return sp.getString("trTarget", "vi"); }
+
+    static String trHostOf(String url) {
+        try { String h = Uri.parse(url).getHost(); return h == null ? "" : h.toLowerCase(Locale.ROOT); } catch (Exception e) { return ""; }
+    }
+
+    String trJs() {
+        if (trJsCache == null) {
+            try (java.io.InputStream in = getAssets().open("translate.js")) {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192]; int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                trJsCache = bo.toString("UTF-8").trim();
+            } catch (Exception e) { trJsCache = ""; }
+        }
+        return trJsCache;
+    }
+
+    /** Địa chỉ dịch qua máy chủ Google (xx-yy-com.translate.goog). */
+    static String trProxyUrl(String url, String tl) {
+        try {
+            Uri u = Uri.parse(url);
+            String host = u.getHost();
+            if (host == null || u.getPort() > 0 || host.matches("[0-9.]+") || host.contains(":")) throw new Exception();
+            String h = host.toLowerCase(Locale.ROOT).replace("-", "--").replace(".", "-") + ".translate.goog";
+            String path = u.getEncodedPath() == null || u.getEncodedPath().isEmpty() ? "/" : u.getEncodedPath();
+            String q = u.getEncodedQuery();
+            String extra = "_x_tr_sl=auto&_x_tr_tl=" + Uri.encode(tl) + "&_x_tr_hl=vi&_x_tr_pto=wapp";
+            String f = u.getEncodedFragment();
+            return "https://" + h + path + "?" + (q == null || q.isEmpty() ? "" : q + "&") + extra + (f == null ? "" : "#" + f);
+        } catch (Exception e) {
+            return "https://translate.google.com/translate?sl=auto&tl=" + Uri.encode(tl) + "&hl=vi&u=" + Uri.encode(url);
+        }
+    }
+
+    void translateMenu() {
+        if (cur == null) return;
+        String url = currentUrl(cur);
+        if (!url.startsWith("http")) { toast("Mở một trang web để dịch"); return; }
+        final Tab t = cur;
+        final String tl = trTarget();
+        boolean proxied = trHostOf(url).endsWith(".translate.goog");
+        List<String> names = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        if (!proxied) {
+            names.add("Dịch sang " + langName(tl));
+            acts.add(() -> translateTo(t, tl));
+        }
+        names.add("Dịch sang ngôn ngữ khác…");
+        acts.add(() -> pickTrTarget(code -> { if (trHostOf(currentUrl(t)).endsWith(".translate.goog")) openTrProxy(t, code); else translateTo(t, code); }));
+        if (!proxied) {
+            names.add("Mở bằng trang Google Dịch");
+            acts.add(() -> openTrProxy(t, tl));
+        }
+        if (t.trLang != null || proxied) {
+            names.add("Xem bản gốc");
+            acts.add(() -> showOriginal(t));
+        }
+        new AlertDialog.Builder(this).setTitle("Dịch trang · Google Dịch")
+                .setItems(names.toArray(new String[0]), (d, w) -> acts.get(w).run())
+                .setNegativeButton("Đóng", null).show();
+    }
+
+    interface StrCb { void on(String s); }
+
+    void pickTrTarget(StrCb cb) {
+        String[] names = new String[TR_LANGS.length];
+        int sel = 0;
+        for (int i = 0; i < TR_LANGS.length; i++) { names[i] = TR_LANGS[i][1]; if (TR_LANGS[i][0].equals(trTarget())) sel = i; }
+        new AlertDialog.Builder(this).setTitle("Dịch sang")
+                .setSingleChoiceItems(names, sel, (d, w) -> {
+                    d.dismiss();
+                    sp.edit().putString("trTarget", TR_LANGS[w][0]).apply();
+                    cb.on(TR_LANGS[w][0]);
+                }).show();
+    }
+
+    void translateTo(Tab t, String tl) {
+        String url = currentUrl(t);
+        if (!url.startsWith("http")) return;
+        hideTrBar();
+        t.trLang = tl;
+        t.trHost = trHostOf(url);
+        if (t == cur) toast("Đang dịch sang " + langName(tl) + "…");
+        engineTranslate(t, tl);
+    }
+
+    void onTranslateResult(Tab t, boolean ok) {
+        if (t.trLang == null || ok) return;
+        // trang chặn script dịch (chính sách bảo mật của trang): mở qua máy chủ Google Dịch
+        if (t == cur) toast("Trang này không cho dịch trực tiếp, đang mở qua Google Dịch");
+        openTrProxy(t, t.trLang);
+    }
+
+    void openTrProxy(Tab t, String tl) {
+        String url = currentUrl(t);
+        if (!url.startsWith("http")) return;
+        hideTrBar();
+        if (!trHostOf(url).endsWith(".translate.goog")) t.trOrig = url;
+        else if (t.trOrig != null) url = t.trOrig;
+        t.trLang = null;
+        ensureWv(t).loadUrl(trProxyUrl(url, tl));
+    }
+
+    void showOriginal(Tab t) {
+        String url = currentUrl(t);
+        t.trLang = null;
+        hideTrBar();
+        if (trHostOf(url).endsWith(".translate.goog")) {
+            if (t.trOrig != null) ensureWv(t).loadUrl(t.trOrig);
+            else ensureWv(t).goBack();
+            return;
+        }
+        engineTranslate(t, "");
+    }
+
+    /** Sau khi trang tải: tiếp tục dịch trên cùng trang web, tự dịch, hoặc đề nghị dịch. */
+    void onPageLang(Tab t, String lang, boolean already) {
+        String url = currentUrl(t);
+        if (!url.startsWith("http")) return;
+        String host = trHostOf(url);
+        if (host.endsWith(".translate.goog")) return;
+        if (t.trLang != null && host.equals(t.trHost)) {
+            if (!already) engineTranslate(t, t.trLang);
+            return;
+        }
+        t.trLang = null;
+        if (t == cur) hideTrBar();
+        String p = trPrimary(lang), tp = trPrimary(trTarget());
+        if (p.isEmpty() || p.equals(tp) || p.equals("und") || p.equals("mul")) return;
+        if (sp.getStringSet("trAlways", new HashSet<>()).contains(p)) { translateTo(t, trTarget()); return; }
+        if (!sp.getBoolean("offerTranslate", true) || sp.getStringSet("trNever", new HashSet<>()).contains(p)
+                || sp.getStringSet("trNoSite", new HashSet<>()).contains(baseHost(host))) return;
+        if (t == cur) showTrBar(t, p);
+    }
+
+    final Runnable hideTrRun = this::hideTrBar;
+
+    void showTrBar(Tab t, String p) {
+        hideTrBar();
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(14), dp(4), dp(4), dp(4));
+        bar.setBackground(round(cSheet, 16));
+        bar.setElevation(dp(6));
+        TextView ic = label("文A", 15, cAccent, true);
+        ic.setPadding(0, 0, dp(10), 0);
+        bar.addView(ic);
+        TextView msg = label("Trang bằng " + langName(p) + ". Dịch sang " + langName(trTarget()) + "?", 14, cText, false);
+        msg.setMaxLines(2);
+        bar.addView(msg, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView go = label("Dịch", 15, cAccent, true);
+        go.setPadding(dp(12), dp(10), dp(12), dp(10));
+        go.setOnClickListener(v -> translateTo(t, trTarget()));
+        bar.addView(go);
+        TextView more = label("⋮", 20, cHint, true);
+        more.setPadding(dp(10), dp(6), dp(10), dp(6));
+        more.setOnClickListener(v -> {
+            ui.removeCallbacks(hideTrRun);
+            String name = langName(p), site = baseHost(trHostOf(currentUrl(t)));
+            String[] opts = {"Luôn dịch " + name, "Không bao giờ dịch " + name, "Không dịch trang " + site, "Đổi ngôn ngữ dịch sang…"};
+            new AlertDialog.Builder(this).setItems(opts, (d, w) -> {
+                if (w == 0) { addToSet("trAlways", p); translateTo(t, trTarget()); }
+                else if (w == 1) { addToSet("trNever", p); hideTrBar(); }
+                else if (w == 2) { addToSet("trNoSite", site); hideTrBar(); }
+                else pickTrTarget(code -> translateTo(t, code));
+            }).setOnDismissListener(d -> ui.postDelayed(hideTrRun, 8000)).show();
+        });
+        bar.addView(more);
+        TextView x = label("✕", 16, cHint, false);
+        x.setPadding(dp(10), dp(8), dp(12), dp(8));
+        x.setOnClickListener(v -> hideTrBar());
+        bar.addView(x);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        lp.setMargins(dp(10), 0, dp(10), dp(10));
+        webHolder.addView(bar, lp);
+        bar.setAlpha(0f);
+        bar.setTranslationY(dp(20));
+        bar.animate().alpha(1f).translationY(0).setDuration(200).start();
+        trBar = bar;
+        ui.postDelayed(hideTrRun, 12000);
+    }
+
+    void hideTrBar() {
+        ui.removeCallbacks(hideTrRun);
+        final View b = trBar;
+        if (b == null) return;
+        trBar = null;
+        b.animate().alpha(0f).setDuration(150).withEndAction(() -> webHolder.removeView(b)).start();
+    }
+
+    void addToSet(String key, String v) {
+        Set<String> set = new HashSet<>(sp.getStringSet(key, new HashSet<>()));
+        set.add(v);
+        sp.edit().putStringSet(key, set).apply();
+    }
+
+    void manageTrSet(String title, String key, boolean langs, TextView countView) {
+        List<String> items = new ArrayList<>(sp.getStringSet(key, new HashSet<>()));
+        if (items.isEmpty()) { toast("Danh sách trống"); return; }
+        java.util.Collections.sort(items);
+        String[] names = new String[items.size()];
+        for (int i = 0; i < names.length; i++) names[i] = langs ? langName(items.get(i)) : items.get(i);
+        boolean[] checked = new boolean[names.length];
+        new AlertDialog.Builder(this).setTitle(title + " · chọn để xóa")
+                .setMultiChoiceItems(names, checked, (d, w, c) -> checked[w] = c)
+                .setPositiveButton("Xóa mục đã chọn", (d, w) -> {
+                    Set<String> set = new HashSet<>(sp.getStringSet(key, new HashSet<>()));
+                    for (int i = 0; i < checked.length; i++) if (checked[i]) set.remove(items.get(i));
+                    sp.edit().putStringSet(key, set).apply();
+                    countView.setText(set.size() + (langs ? " ngôn ngữ" : " trang"));
+                })
+                .setNegativeButton("Đóng", null).show();
+    }
+
+    void translateSettings(LinearLayout list) {
+        section(list, "Dịch trang");
+        TextView[] tgt = new TextView[1];
+        tgt[0] = clickRow(list, "Dịch sang", langName(trTarget()) + " · dùng Google Dịch", () ->
+                pickTrTarget(code -> tgt[0].setText(langName(code) + " · dùng Google Dịch")));
+        switchRow(list, "Đề nghị dịch trang tiếng nước ngoài", "Hiện thanh hỏi dịch khi trang không cùng ngôn ngữ của bạn", "offerTranslate", true, null);
+        TextView[] al = new TextView[1], nv = new TextView[1], ns = new TextView[1];
+        al[0] = clickRow(list, "Ngôn ngữ luôn tự dịch", sp.getStringSet("trAlways", new HashSet<>()).size() + " ngôn ngữ",
+                () -> manageTrSet("Luôn tự dịch", "trAlways", true, al[0]));
+        nv[0] = clickRow(list, "Ngôn ngữ không bao giờ dịch", sp.getStringSet("trNever", new HashSet<>()).size() + " ngôn ngữ",
+                () -> manageTrSet("Không bao giờ dịch", "trNever", true, nv[0]));
+        ns[0] = clickRow(list, "Trang không dịch", sp.getStringSet("trNoSite", new HashSet<>()).size() + " trang",
+                () -> manageTrSet("Trang không dịch", "trNoSite", false, ns[0]));
+    }
+
+    void engineTranslate(Tab t, String tl) {
+        try {
+            if (t.wv != null && t.wv.port != null) {
+                t.wv.port.postMessage(new JSONObject().put("cmd", "translate").put("code", trJs() + "(" + JSONObject.quote(tl) + ")"));
+                return;
+            }
+        } catch (Exception ignored) { }
+        if (!tl.isEmpty()) openTrProxy(t, tl); else if (t.wv != null) t.wv.reload();
+    }
+
     boolean handleIntent(Intent i) {
         if (i == null) return false;
         String a = i.getAction();
@@ -1513,10 +1786,7 @@ public class MainActivity extends Activity {
                 {R.drawable.ic_search, "Tìm trong trang", (Runnable) this::openFind},
                 {R.drawable.ic_desktop, cur.desktop ? "Bản di động" : "Bản máy tính", (Runnable) this::toggleDesktop},
                 {R.drawable.ic_share, "Chia sẻ", (Runnable) () -> { if (web) share(url, cur.title); }},
-                {R.drawable.ic_translate, "Dịch trang", (Runnable) () -> {
-                    if (!web) return;
-                    try { ensureWv(cur).loadUrl("https://translate.google.com/translate?sl=auto&tl=vi&hl=vi&u=" + URLEncoder.encode(url, "UTF-8")); } catch (Exception ignored) { }
-                }},
+                {R.drawable.ic_translate, "Dịch trang", (Runnable) this::translateMenu},
                 {R.drawable.ic_reader, "Chế độ đọc", (Runnable) () -> { if (web) openReader(); }},
                 {R.drawable.ic_textsize, "Cỡ chữ", (Runnable) this::showTextSize},
                 {urlBottom() ? R.drawable.ic_up : R.drawable.ic_down, urlBottom() ? "Địa chỉ lên trên" : "Địa chỉ xuống dưới", (Runnable) () -> setUrlBottom(!urlBottom())},
@@ -2347,6 +2617,7 @@ public class MainActivity extends Activity {
         switchRow(list, "Lưu lịch sử duyệt web", null, "saveHistory", true, null);
         clickRow(list, "Xóa dữ liệu duyệt web", "Lịch sử, bộ nhớ đệm, cookie…", this::showClearData);
 
+        translateSettings(list);
         videoSettings(list);
 
         section(list, "Tải xuống");
@@ -2886,6 +3157,12 @@ public class MainActivity extends Activity {
                 t.blocked.set(o.optInt("n"));
                 if (t == cur) updateShield();
                 break;
+            case "lang":
+                onPageLang(t, o.optString("lang"), o.optBoolean("tr"));
+                break;
+            case "translated":
+                onTranslateResult(t, o.optBoolean("ok"));
+                break;
             case "reader":
                 JSONObject d = o.optJSONObject("data");
                 if (d != null && t == cur) showReader(d);
@@ -3003,6 +3280,7 @@ public class MainActivity extends Activity {
     // ======================================================================
 
     void switchTo(Tab t) {
+        if (t != cur) hideTrBar();
         if (snapView != null && t != cur) hideSnapshot();
         if (t == null) return;
         if (cur != null && cur != t && cur.wv != null) {
